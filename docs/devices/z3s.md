@@ -27,6 +27,21 @@ Off until confirmed on a z3s: **camera** (108 MP HM1 + periscope need their own 
 
 16 GB RAM models (512 GB storage) use a different memory map and are not covered yet.
 
+## Graphics profile
+
+- `fb_mode=1` uses 1080x2400 at the panel's fixed 120 Hz mode. FHD renders about 44% fewer
+  pixels than 1440x3200, which reduces per-frame GPU work while keeping the higher refresh.
+- `perf_profile=1` selects the existing balanced CPU/GPU profile. The thermal governor and
+  temperature-based GPU limits remain enabled.
+- `metal=1 camtl=1` keeps CoreAnimation on the Mali-backed Metal path used by the shared
+  graphics setup. `mediamtl=0` keeps the unqualified media capture path from receiving the
+  Metal device; z3s camera support remains off until its profile is confirmed.
+- The Mali queue wait uses the driver's 2000 microsecond default. The earlier 250 microsecond
+  setting has no z3s frame-pacing measurements behind it.
+
+These are source defaults, not measured smoothness, battery or temperature results. z3s remains
+an unqualified first-boot target.
+
 ## Testing
 
 1. TWRP, unlocked bootloader, Android backed up (fresh install erases userdata).
