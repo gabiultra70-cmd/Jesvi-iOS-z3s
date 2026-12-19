@@ -31,8 +31,8 @@ Off until confirmed on a z3s: **camera** (108 MP HM1 + periscope need their own 
 
 - `fb_mode=1` uses 1080x2400 at the panel's fixed 120 Hz mode. FHD renders about 44% fewer
   pixels than 1440x3200, which reduces per-frame GPU work while keeping the higher refresh.
-- `perf_profile=1` selects the existing balanced CPU/GPU profile. The thermal governor and
-  temperature-based GPU limits remain enabled.
+- `perf_profile` is not implemented by this kernel and is not passed to the device. Dynamic DVFS
+  (`dvfs=2`) and the existing thermal limits remain enabled.
 - `metal=1 camtl=1` keeps CoreAnimation on the Mali-backed Metal path used by the shared
   graphics setup. `mediamtl=0` keeps the unqualified media capture path from receiving the
   Metal device; z3s camera support remains off until its profile is confirmed.
@@ -41,6 +41,26 @@ Off until confirmed on a z3s: **camera** (108 MP HM1 + periscope need their own 
 
 These are source defaults, not measured smoothness, battery or temperature results. z3s remains
 an unqualified first-boot target.
+
+## Heat and battery
+
+The normal build now skips the `rc.jobs` diagnostic workload, which included a multi-core CPU stress
+run lasting up to 240 seconds. Without a package prefix, it uses an empty `rc.jobs.daily` job. With
+Sileo staged, it runs only `rc.jobs.jb-boot` to prepare the prefix and register its apps; it does not
+refresh package lists or run the stress tests during startup.
+
+No always-on crypto daemon or miner was found in the repository. The crypto code found is ordinary
+kernel support. Heat and battery life still need measurement on a booted SM-G988B; this source
+change removes the identified startup stress load but does not establish a hardware battery result.
+
+## App Store
+
+App Store sign-in and catalog downloads are still unsupported on this iOS 16.5 target. The current
+`STOREFRONT=1` code is an experiment and remains disabled. The newer official HackiOS store work
+is documented for its Darwin 27/iOS 27 tree; its earlier Darwin 16.5 branch still lists App Store
+content and Apple ID sign-in as unsupported. That work is not a compatible drop-in update for this
+iOS 16.5 build. See the [official Darwin 16.5 status](https://github.com/oosexgang/hakios-xnu-kernel/blob/af2c28996adea7dabcc63fe323a8170e1e8b9dd3/userland/README.md)
+and the [newer sapd/store integration notes](https://github.com/oosexgang/hakios-xnu-kernel/blob/af2c28996adea7dabcc63fe323a8170e1e8b9dd3/tools/sapd/README.md).
 
 ## Testing
 

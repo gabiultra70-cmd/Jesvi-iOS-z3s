@@ -27,9 +27,11 @@
 #                                   a directory). This goes into the boot volume, which every recipe
 #                                   carries and which the flash recipe puts in RAM, so its size is paid
 #                                   for at every boot -- a few megabytes, not more
-#                      RC_JOBS=<file> what the job com.redwood.demo runs: rc.jobs (default), or
-#                                   rc.jobs.unlock, which also swipes the lock screen away (for the phone,
-#                                   where nothing else can touch the screen yet).
+#                      RC_JOBS=<file> what the job com.redwood.demo runs: rc.jobs.daily (default without
+#                                   a package prefix), rc.jobs.jb-boot (Sileo setup when one is staged),
+#                                   rc.jobs (CPU and service stress diagnostics), or rc.jobs.unlock,
+#                                   which also swipes the lock screen away (for the phone, where nothing
+#                                   else can touch the screen yet).
 #                                   A job list cannot assume a shell. iOS 16.5's own root has none at all
 #                                   -- /bin is df and ps, and nothing else -- so a line beginning /bin/sh
 #                                   fails with "No such file or directory" and status 127 on a flash-root
@@ -715,7 +717,13 @@ if [ -d $IOS/rootfs/usr/lib ]; then
 		done
 	fi
 	cp ${RC:-rc.launchd} root/etc/rc
-	cp ${RC_JOBS:-rc.jobs} root/etc/rc.jobs
+	if [ -n "${RC_JOBS-}" ]; then
+		cp "$RC_JOBS" root/etc/rc.jobs
+	elif [ -d ../jb/root/var/jb ]; then
+		cp rc.jobs.jb-boot root/etc/rc.jobs
+	else
+		cp rc.jobs.daily root/etc/rc.jobs
+	fi
 	cp m2m.tour root/etc/m2m.tour        # mali2metal's standard tour (rwlogd GET /tour)
 	# QUIET=1: launchd's own standard error goes nowhere (src/init.c). It says a few thousand
 	# lines about its own business in the first minutes and pushes everything else out of the
@@ -1143,6 +1151,12 @@ if [ -f $IOS/system.manifest ] && [ -f $CACHE/dyld_shared_cache_arm64 ] &&
 		for app in sysroot/jb/Applications/*.app; do
 			[ -d "$app" ] && cp -a "$app" sysroot/Applications/
 		done
+		[ -f sysroot/Applications/Sileo.app/Info.plist ] || {
+			echo "build.sh: Sileo.app was not copied into the system image" >&2; exit 1;
+		}
+		[ -u sysroot/Applications/Sileo.app/giveMeRoot ] || {
+			echo "build.sh: Sileo's giveMeRoot lost its set-user-ID bit" >&2; exit 1;
+		}
 		# Sileo moves, copies and removes files as root with /bin/mv, /bin/cp, /bin/rm, /bin/mkdir and
 		# /bin/chmod -- where a jailbreak with a writable root keeps them -- and iOS's /bin has df and ps
 		# alone: every one of those spawns failed with nothing said, and the package it had downloaded never

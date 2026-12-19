@@ -70,8 +70,8 @@ mkdir -p "$TMP/control" && tar -C "$TMP/control" -xf "$TMP"/control.tar.* 2>/dev
 # ElleKit: the tweak-injection framework (Cydia Substrate's modern replacement). It is what loads a
 # tweak's .dylib into a process and does the function and method hooking; on a rootless jailbreak the
 # jailbreak itself installs it, and it is not in the apt repository, so it is fetched here from its own
-# distribution. Its libraries are fat (arm64 and arm64e): the arm64 slice runs on this phone's
-# Qualcomm chip. mobilesubstrate and org.coolstar.libhooker are virtual packages it Provides, which is
+# distribution. Its libraries are fat (arm64 and arm64e): the arm64 slice runs on this Exynos 990.
+# mobilesubstrate and org.coolstar.libhooker are virtual packages it Provides, which is
 # what preferenceloader and nearly every tweak depend on. The loader /var/jb/usr/lib/TweakLoader.dylib
 # (ellekit/libinjector) reads /var/jb/usr/lib/TweakInject/*.plist, matches the process by the Filter
 # and dlopens the tweak; src/init.c (etc/inject.conf) inserts it into SpringBoard, Preferences and the

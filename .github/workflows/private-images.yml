@@ -285,6 +285,11 @@ jobs:
           printf '%s\n' "$INPUTS_AGE_KEY" | age --decrypt --identity - "$RUNNER_TEMP/y2s/y2s-board-inputs.tar.gz.age" |
             tar -xzf - -C inputs/y2s Mu-y2s.img stock-boot-dtbh.img SHA256SUMS
           (cd inputs/y2s && shasum -a 256 -c SHA256SUMS)
+      - name: Stage and preflight Sileo for S20 Ultra
+        if: matrix.target == 'z3s'
+        run: |
+          bash tools/mk-jb.sh
+          bash tools/check-jb.sh
       - name: Build everything release.conf asks for
         env:
           WRITES_INPUT: ${{ inputs.writes }}
