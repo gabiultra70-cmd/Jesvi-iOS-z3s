@@ -19,8 +19,8 @@
  *   Bundles       the identifier of the program's main bundle (com.apple.springboard)
  *   Executables   the file name of the program (SpringBoard)
  *   Classes       an Objective-C class the program has
- * and takes the tweak if any of them matches, unless Mode is "Any", where all must. A list with no
- * Filter at all belongs in every program, as it does on a phone.
+ * by default every specified filter type must match; Mode "Any" makes them alternatives. A list
+ * with no Filter at all belongs in every program, as it does on a phone.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>

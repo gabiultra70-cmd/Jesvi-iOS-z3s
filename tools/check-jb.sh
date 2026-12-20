@@ -38,6 +38,8 @@ done
 need "$prefix/bin/sh"
 need "$prefix/usr/libexec/firmware"
 need "$prefix/usr/lib/TweakLoader.dylib"
+need "$prefix/usr/lib/TweakInject/PreferenceLoader.dylib"
+need "$prefix/usr/lib/TweakInject/PreferenceLoader.plist"
 need "$prefix/etc/ssl/certs/cacert.pem"
 need "$prefix/prep.sh"
 grep -Fq '/var/jb/bin/sh /var/jb/prep.sh' userland/rc.jobs.jb-boot || {
@@ -64,6 +66,15 @@ awk -v RS='' 'index($0, "Package: org.coolstar.sileo") && index($0, "Status: ins
 	echo "check-jb.sh: Sileo is absent or not marked installed in dpkg status" >&2
 	exit 1
 }
+awk -v RS='' 'index($0, "Package: preferenceloader") && index($0, "Status: install ok installed") { found=1 }
+	END { exit !found }' "$status" || {
+	echo "check-jb.sh: PreferenceLoader is absent or not marked installed in dpkg status" >&2
+	exit 1
+}
+grep -Fq '/redwood/lib/libredwood-tweaks.dylib Preferences' userland/build.sh || {
+	echo "check-jb.sh: the tweak loader is not injected into Preferences" >&2
+	exit 1
+}
 grep -Fq 'Acquire::https::CaInfo "/var/jb/etc/ssl/certs/cacert.pem";' \
 	"$prefix/etc/apt/apt.conf.d/10redwood.conf" || {
 	echo "check-jb.sh: apt certificate configuration is missing" >&2
@@ -73,4 +84,4 @@ grep -Fq 'Acquire::https::CaInfo "/var/jb/etc/ssl/certs/cacert.pem";' \
 if [ "$check_unix_modes" = 0 ]; then
 	echo "check-jb.sh: Windows filesystem does not preserve Unix executable/set-user-ID bits; the macOS build runner will check them"
 fi
-echo "check-jb.sh: Sileo, apt, root helper, ElleKit and per-boot setup are staged"
+echo "check-jb.sh: Sileo, apt, root helper, ElleKit, PreferenceLoader and per-boot setup are staged"
