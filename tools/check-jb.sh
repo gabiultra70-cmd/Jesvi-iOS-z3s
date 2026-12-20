@@ -67,8 +67,8 @@ awk -v RS='' 'index($0, "Package: org.coolstar.sileo") && index($0, "Status: ins
 	echo "check-jb.sh: Sileo is absent or not marked installed in dpkg status" >&2
 	exit 1
 }
-awk -v RS='' 'index($0, "Package: preferenceloader\\n") &&
-	index($0, "Version: 2.2.8\\n") && index($0, "Architecture: iphoneos-arm64\\n") &&
+awk -v RS='' 'index($0, "Package: preferenceloader") &&
+	index($0, "Version: 2.2.8") && index($0, "Architecture: iphoneos-arm64") &&
 	index($0, "Status: install ok installed") { found=1 }
 	END { exit !found }' "$status" || {
 	echo "check-jb.sh: rootless PreferenceLoader 2.2.8 is absent from dpkg status" >&2
