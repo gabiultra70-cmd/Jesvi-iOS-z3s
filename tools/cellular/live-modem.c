@@ -5,6 +5,7 @@
 #include "live-spi.c"
 #include "s5123-boot.h"
 #include "s5123-live-link.h"
+#include "modem_poll.h"
 static int link_requested;
 static int link_delay(uint32_t);
 
@@ -455,17 +456,19 @@ static void rfs_rx(const uint8_t *p,size_t n)
         memmove(rfs_buf,rfs_buf+want,rfs_have-want);rfs_have-=want;
     }
 }
-static void sbd_dump_dl(void)
+static int sbd_dump_dl(void)
 {
     static int said;
+    int activity=0;
     if (!said++) {      /* what the CP sees: g_desc and the ipc0/dm0 descriptors, as written */
         uint8_t g[48];ipc_read(0x800,g,12);
         printf("cellular live DL: g_desc:");for (unsigned k=0;k<12;k++) printf(" %02x",g[k]);printf("\n");
     }
     for (unsigned id=0;id<SBD_N;id++) {
         uint16_t rp,wp;unsigned len=sbd_chs[id].dl_len;
-        if (ipc_load16(sbd_rp(id,1),&rp) || ipc_load16(sbd_wp(id,1),&wp)) return;
+        if (ipc_load16(sbd_rp(id,1),&rp) || ipc_load16(sbd_wp(id,1),&wp)) return activity;
         if (rp>=len || wp>=len) continue;      /* (not a valid index: reported by the rp/wp dump) */
+        if (rp!=wp) activity=1;
         for (unsigned guard=0;rp!=wp && guard<len;guard++) {
             uint32_t n=0;uint8_t b[96];ipc_load(sbd_lenarr[id][1]+4*rp,&n);
             uint8_t big[2100];uint32_t show=sbd_chs[id].dl_size<sizeof(big)?sbd_chs[id].dl_size:sizeof(big);(void)b;(void)n;
@@ -525,6 +528,7 @@ static void sbd_dump_dl(void)
         }
     }
     fflush(stdout);
+    return activity;
 }
 
 /* pktproc v2 info (link_rx_pktproc.c pktproc_create, CONFIG_CP_PKTPROC_V2): SHMEM_PKTPROC = cp_rmem_2
@@ -1102,6 +1106,8 @@ static int online_handshake(unsigned seconds)
     uint32_t last=0xffffffff,lastu=0xffffffff,msi=0,lastmsi=0xffffffff;int online=0;
     uint64_t deadline=now_us(NULL)+(uint64_t)seconds*1000000;
     while (now_us(NULL)<deadline && !stopped) {
+        int poll_activity=0;
+        uint64_t pp_rx_before=pp_rx,pp_tx_before=pp_tx,ims_voice_before=ims_dl_sbd;
         uint32_t m=0,u=0,in=0;
         if (ipc_load(0x404,&m) || ipc_load(0x40c,&u)) return -1;
         read_word(0x13800830,&msi);inputs(&in);
@@ -1178,8 +1184,26 @@ static int online_handshake(unsigned seconds)
             int registered=cell.plmn[0] && strcmp(cell.plmn,"000000");
             if (registered) online_at=~0ull>>1;        /* registered once: this watchdog is done */
             else if (online_at!=(~0ull>>1) && now-online_at>75000000ull) {
-                printf("cellular: watchdog: not registered 75 s after the modem came up; restarting the modem\n");fflush(stdout);
-                restart_wanted=1;stopped=1;
+                static const char marker_path[]="/var/tmp/redwood-cell/watchdog-restart";
+                struct stat ws;
+                time_t wall_now=time(NULL),last_restart=stat(marker_path,&ws)?0:ws.st_mtime;
+                if (!cellular_watchdog_restart_allowed((long)wall_now,(long)last_restart)) {
+                    printf("cellular: watchdog: still unregistered, but a modem reset was already made within 15 min; leaving it up\n");fflush(stdout);
+                    online_at=~0ull>>1;
+                } else {
+                    static const char marker[]="registration restart\n";
+                    mkdir("/var/tmp/redwood-cell",0755);
+                    int fd=open(marker_path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+                    if (fd<0 || write(fd,marker,sizeof(marker)-1)!=(ssize_t)(sizeof(marker)-1)) {
+                        if (fd>=0) close(fd);
+                        printf("cellular: watchdog: could not record retry cooldown; automatic restart skipped\n");fflush(stdout);
+                        online_at=~0ull>>1;
+                    } else {
+                        close(fd);
+                        printf("cellular: watchdog: not registered 75 s after modem startup; restarting (15 min cooldown)\n");fflush(stdout);
+                        restart_wanted=1;stopped=1;
+                    }
+                }
             }
         }
         if (online && stay_mode && pdn.up && !data_off && utun_fd>=0) {
@@ -1262,7 +1286,7 @@ static int online_handshake(unsigned seconds)
                     printf("\n");fflush(stdout);
                 }
             }
-            sbd_dump_dl();
+            poll_activity=sbd_dump_dl();
             if (!asked && (stay_mode || now_us(NULL)+35000000ull<deadline)) {
                 /* Samsung IPC on umts_ipc0 (ch 235, SBD id 1): IPC_MISC_ME_VERSION GET (0a 01, type 02), data ff */
                 uint8_t f[16]={0xf8,235,0,0, 8,0, 1,0, 0x0a,0x01,0x02, 0xff};
@@ -1295,7 +1319,8 @@ static int online_handshake(unsigned seconds)
                 fmt_dump();
             }
         }
-        usleep(1000);
+        if (pp_rx!=pp_rx_before || pp_tx!=pp_tx_before || ims_dl_sbd!=ims_voice_before) poll_activity=1;
+        usleep(cellular_poll_delay_us(stay_mode,online,poll_activity));
     }
     {
         uint8_t r[0x800];
