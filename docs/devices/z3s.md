@@ -1,6 +1,6 @@
 # Galaxy S20 Ultra (SM-G988B, z3s)
 
-Status: **development, first-boot profile, untested on a phone by this project.**
+Status: **development; hardware qualification pending.**
 
 ## What the build is
 
@@ -29,8 +29,10 @@ Off until confirmed on a z3s: **camera** (108 MP HM1 + periscope need their own 
 
 ## Graphics profile
 
-- `fb_mode=1` uses 1080x2400 at the panel's fixed 120 Hz mode. FHD renders about 44% fewer
-  pixels than 1440x3200, which reduces per-frame GPU work while keeping the higher refresh.
+- `fb_mode=2` uses 1080x2400 at the panel's fixed 60 Hz mode. FHD renders about 44% fewer
+  pixels than 1440x3200, and 60 Hz halves the panel scan rate compared with the 120 Hz mode.
+  This is the z3s default while its reported heat and battery drain are investigated; the driver
+  still supports 120 Hz with `fb_mode=1`.
 - Dynamic DVFS (`dvfs=2`) and the kernel's **balanced** performance profile (`perf_profile=1`, its
   default) are enabled. That profile keeps the 96 C big-core cutoff, caps the M5 cores at 1586 MHz
   and the GPU at 572 MHz, and leaves the existing thermal limits active. These settings were
@@ -41,8 +43,9 @@ Off until confirmed on a z3s: **camera** (108 MP HM1 + periscope need their own 
 - The Mali queue wait uses the driver's 2000 microsecond default. The earlier 250 microsecond
   setting has no z3s frame-pacing measurements behind it.
 
-These are source defaults, not measured smoothness, battery or temperature results. z3s remains
-an unqualified first-boot target.
+The 60 Hz default trades some motion smoothness for lower display and composition work. The
+balanced CPU/GPU profile is unchanged. These are source defaults, not measured battery or temperature
+results; z3s remains a hardware-unqualified target.
 
 ## Heat and battery
 
@@ -51,11 +54,23 @@ run lasting up to 240 seconds. Without a package prefix, it uses an empty `rc.jo
 Sileo staged, it runs only `rc.jobs.jb-boot` to prepare the prefix and register its apps; it does not
 refresh package lists or run the stress tests during startup.
 
-The thermal notification bridge now checks the kernel every 500 ms while nominal and every 250 ms when hot or when a sample is unavailable. Kernel thermal caps remain on the existing schedule.
+The thermal notification bridge checks the kernel every 500 ms while nominal and every 250 ms when
+hot or when a sample is unavailable. Kernel thermal caps remain on the existing schedule. The modem
+worker polls at 10 ms while online and idle, and returns to 1 ms when it sees activity; that short
+wake-up window is preserved for call, SMS and data responsiveness.
+
+The 60 Hz default was added after the report of rapid heating while the home screen was open. It
+reduces panel scan and composition work, but its effect on temperature and battery must be measured
+on the phone.
 
 No always-on crypto daemon or miner was found in the repository. The crypto code found is ordinary
 kernel support. Heat and battery life still need measurement on a booted SM-G988B; this source
-change removes the identified startup stress load but does not establish a hardware battery result.
+change does not establish a hardware battery result.
+
+The rootless prefix now stages PreferenceLoader 2.2.8 and its `libprefs.dylib`, from the palera1n
+rootless package index. The earlier bundled PreferenceLoader was 2.2.6. Redwood's tweak loader still
+injects into Preferences. The new package version and file placement are checked during the build;
+actual settings-pane display still needs confirmation on the phone.
 
 ## App Store
 
@@ -71,7 +86,7 @@ and the [newer sapd/store integration notes](https://github.com/oosexgang/hakios
 1. TWRP, unlocked bootloader, Android backed up (fresh install erases userdata).
 2. Flash the `z3s` ZIP. It refuses any phone that is not an SM-G988B, or whose boot, recovery or
    super partition differs.
-3. Report: does the loader menu appear, does iOS reach the lock screen, what works. Logs: [one command](../release/install.md#sending-logs-freezes-crashes).
+3. Report: does iOS reach the lock screen, is the phone cooler at the home screen, and do tweak panes appear in Settings after reopening it. Logs: [one command](../release/install.md#sending-logs-freezes-crashes).
    The loader's *Log access (USB)* gives the boot log.
 4. Back to Android: flash the `z3s` Restore ZIP, then Format Data and an Android ROM.
 
