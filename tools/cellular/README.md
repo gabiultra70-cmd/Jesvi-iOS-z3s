@@ -19,6 +19,9 @@ idle pass and uses its existing 1 ms cadence as soon as it sees SBD, packet, or
 IMS activity. This reduces empty poll passes from 1,000 to 200 per second.
 It is a CPU-wake reduction; battery and temperature gains still need measurement
 on the S20 Ultra, and calls/SMS need validation on that hardware.
+The registration watchdog also records a shared 15-minute restart cooldown;
+if the modem still cannot register after one recovery, it stays up without
+repeating the firmware bring-up every 75 seconds.
 
 From this worktree:
 
