@@ -12,6 +12,14 @@ Firmware/memory checks run offline. The separate UI installer contacts the
 phone only when its caller already owns the normal phone lock; it never flashes
 or reboots. See [Cellular UI](../../docs/devices/x1slte/cellular/ui.md) for installation status.
 
+### Idle modem polling
+
+When the modem is online in `--stay` mode, the worker now waits 5 ms after an
+idle pass and uses its existing 1 ms cadence as soon as it sees SBD, packet, or
+IMS activity. This reduces empty poll passes from 1,000 to 200 per second.
+It is a CPU-wake reduction; battery and temperature gains still need measurement
+on the S20 Ultra, and calls/SMS need validation on that hardware.
+
 From this worktree:
 
 ```sh
