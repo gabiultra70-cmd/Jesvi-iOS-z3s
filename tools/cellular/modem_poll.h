@@ -21,9 +21,9 @@ cellular_poll_delay_us(int stay_mode, int online, int activity)
 
 /* A missing or recent marker suppresses automatic modem-reset churn. */
 static inline int
-cellular_watchdog_restart_allowed(long now, long last_restart)
+cellular_watchdog_restart_allowed(int has_last_restart, long now, long last_restart)
 {
-    return last_restart == 0 ||
+    return !has_last_restart ||
         (now >= last_restart && (unsigned long)(now - last_restart) >= CELLULAR_WATCHDOG_COOLDOWN_S);
 }
 
