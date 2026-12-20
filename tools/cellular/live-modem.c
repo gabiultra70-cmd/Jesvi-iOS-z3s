@@ -1184,8 +1184,26 @@ static int online_handshake(unsigned seconds)
             int registered=cell.plmn[0] && strcmp(cell.plmn,"000000");
             if (registered) online_at=~0ull>>1;        /* registered once: this watchdog is done */
             else if (online_at!=(~0ull>>1) && now-online_at>75000000ull) {
-                printf("cellular: watchdog: not registered 75 s after the modem came up; restarting the modem\n");fflush(stdout);
-                restart_wanted=1;stopped=1;
+                static const char marker_path[]="/var/tmp/redwood-cell/watchdog-restart";
+                struct stat ws;
+                time_t wall_now=time(NULL),last_restart=stat(marker_path,&ws)?0:ws.st_mtime;
+                if (!cellular_watchdog_restart_allowed((long)wall_now,(long)last_restart)) {
+                    printf("cellular: watchdog: still unregistered, but a modem reset was already made within 15 min; leaving it up\n");fflush(stdout);
+                    online_at=~0ull>>1;
+                } else {
+                    static const char marker[]="registration restart\n";
+                    mkdir("/var/tmp/redwood-cell",0755);
+                    int fd=open(marker_path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+                    if (fd<0 || write(fd,marker,sizeof(marker)-1)!=(ssize_t)(sizeof(marker)-1)) {
+                        if (fd>=0) close(fd);
+                        printf("cellular: watchdog: could not record retry cooldown; automatic restart skipped\n");fflush(stdout);
+                        online_at=~0ull>>1;
+                    } else {
+                        close(fd);
+                        printf("cellular: watchdog: not registered 75 s after modem startup; restarting (15 min cooldown)\n");fflush(stdout);
+                        restart_wanted=1;stopped=1;
+                    }
+                }
             }
         }
         if (online && stay_mode && pdn.up && !data_off && utun_fd>=0) {
