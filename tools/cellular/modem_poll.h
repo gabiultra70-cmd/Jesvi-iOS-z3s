@@ -23,8 +23,8 @@ cellular_poll_delay_us(int stay_mode, int online, int activity)
 static inline int
 cellular_watchdog_restart_allowed(long now, long last_restart)
 {
-    return last_restart == 0 ||
-        (now >= last_restart && (unsigned long)(now - last_restart) >= CELLULAR_WATCHDOG_COOLDOWN_S);
+    return now >= last_restart &&
+        (unsigned long)(now - last_restart) >= CELLULAR_WATCHDOG_COOLDOWN_S;
 }
 
 #endif
