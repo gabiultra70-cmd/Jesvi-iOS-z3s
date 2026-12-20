@@ -14,14 +14,15 @@ or reboots. See [Cellular UI](../../docs/devices/x1slte/cellular/ui.md) for inst
 
 ### Idle modem polling
 
-When the modem is online in `--stay` mode, the worker now waits 5 ms after an
-idle pass and uses its existing 1 ms cadence as soon as it sees SBD, packet, or
-IMS activity. This reduces empty poll passes from 1,000 to 200 per second.
-It is a CPU-wake reduction; battery and temperature gains still need measurement
-on the S20 Ultra, and calls/SMS need validation on that hardware.
-The registration watchdog also records a shared 15-minute restart cooldown;
-if the modem still cannot register after one recovery, it stays up without
-repeating the firmware bring-up every 75 seconds.
+When the modem is online in `--stay` mode, the worker waits 10 ms after an
+idle pass and returns to its 1 ms cadence as soon as it sees SBD, packet, or IMS
+activity. That is about 100 empty passes per second (half the previous 5 ms idle
+poll rate). A quiet modem can take up to 10 ms to notice the first new event;
+calls/SMS and battery impact still need measurement on the S20 Ultra.
+
+Both registration and downlink watchdog restarts share a 15-minute cooldown.
+The downlink watchdog skips an automatic reset if it cannot write and sync the
+cooldown marker, avoiding a repeated restart loop on storage errors.
 
 From this worktree:
 
