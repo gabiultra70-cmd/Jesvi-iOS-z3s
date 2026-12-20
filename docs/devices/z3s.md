@@ -51,6 +51,8 @@ run lasting up to 240 seconds. Without a package prefix, it uses an empty `rc.jo
 Sileo staged, it runs only `rc.jobs.jb-boot` to prepare the prefix and register its apps; it does not
 refresh package lists or run the stress tests during startup.
 
+The thermal notification bridge now checks the kernel every 500 ms while nominal and every 250 ms when hot or when a sample is unavailable. Kernel thermal caps remain on the existing schedule.
+
 No always-on crypto daemon or miner was found in the repository. The crypto code found is ordinary
 kernel support. Heat and battery life still need measurement on a booted SM-G988B; this source
 change removes the identified startup stress load but does not establish a hardware battery result.

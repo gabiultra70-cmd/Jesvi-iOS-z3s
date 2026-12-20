@@ -1210,9 +1210,9 @@ static int online_handshake(unsigned seconds)
         if (online && stay_mode && pdn.up && !data_off && utun_fd>=0) {
             /* downlink watchdog: the CP has been seen to stop delivering anything (ring idle, control IPC fine).
              * Traffic going out and nothing back for 60 s -> ping the PDN's DNS; still nothing 20 s later -> restart */
-            static uint64_t last_rx,last_tx,probe;static uint64_t prev_rx,prev_tx,rx_at_probe;uint64_t now=now_us(NULL);
+            static uint64_t last_rx,last_tx,probe;static uint64_t prev_rx,prev_tx,rx_at_probe;static int restart_blocked;uint64_t now=now_us(NULL);
             if (!last_rx) last_rx=now;
-            if (pp_rx!=prev_rx) {prev_rx=pp_rx;last_rx=now;probe=0;}
+            if (pp_rx!=prev_rx) {prev_rx=pp_rx;last_rx=now;probe=0;restart_blocked=0;}
             if (pp_tx!=prev_tx) {prev_tx=pp_tx;last_tx=now;}
             {   /* health, once a minute, with the wall clock: enough to line a stall up with signal and the ring */
                 static uint64_t said;
@@ -1223,12 +1223,12 @@ static int online_handshake(unsigned seconds)
                         tm.tm_hour,tm.tm_min,tm.tm_sec,(unsigned long long)pp_rx,(unsigned long long)pp_tx,pp_last_rear,pp_done,pp_fore,
                         cell.rssi_dbm,cell.bars,ims.up?"up":"down",ims_dl_n,ims_dl_sbd);fflush(stdout);}
             }
-            if (!probe && last_tx>last_rx && now-last_rx>60000000ull) {
+            if (!restart_blocked && !probe && last_tx>last_rx && now-last_rx>60000000ull) {
                 char d[64];inet_ntop(AF_INET6,pdn.dns6,d,sizeof(d));
                 printf("cellular: watchdog: nothing received for %llu s while sending; pinging %s\n",(unsigned long long)((now-last_rx)/1000000),d);fflush(stdout);
                 ping6(d);probe=now;rx_at_probe=pp_rx;
             }
-            if (probe && now-probe>20000000ull && pp_rx==rx_at_probe) {
+            if (!restart_blocked && probe && now-probe>20000000ull && pp_rx==rx_at_probe) {
                 /* pp_rx counts every downlink packet, IMS included: silent means nothing at all came back. The internet
                  * can be blocked while the modem is fine (an expired data pack): at most one restart per 15 minutes */
                 struct stat ws;int has_last_restart=stat("/var/tmp/redwood-cell/watchdog-restart",&ws)==0;
@@ -1238,8 +1238,20 @@ static int online_handshake(unsigned seconds)
                     probe=1;
                 } else {
                     printf("cellular: watchdog: downlink silent, restarting the modem\n");fflush(stdout);
-                    close(open("/var/tmp/redwood-cell/watchdog-restart",O_CREAT|O_WRONLY|O_TRUNC,0644));utimes("/var/tmp/redwood-cell/watchdog-restart",NULL);
-                    restart_wanted=1;stopped=1;
+                    static const char marker[]="downlink restart\n";
+                    int fd=open("/var/tmp/redwood-cell/watchdog-restart",O_WRONLY|O_CREAT|O_TRUNC,0644);
+                    int opened=fd>=0;
+                    ssize_t bytes=opened?write(fd,marker,sizeof(marker)-1):-1;
+                    int written=bytes==(ssize_t)(sizeof(marker)-1);
+                    int synced=written && fsync(fd)==0;
+                    int closed=opened && close(fd)==0;
+                    if (!cellular_watchdog_marker_ready(opened,written,synced,closed)) {
+                        printf("cellular: watchdog: could not record restart cooldown; automatic restart skipped\n");fflush(stdout);
+                        restart_blocked=1;probe=0;
+                    } else {
+                        printf("cellular: watchdog: downlink silent, restarting the modem\n");fflush(stdout);
+                        restart_wanted=1;stopped=1;
+                    }
                 }
             }
         }
