@@ -1186,8 +1186,9 @@ static int online_handshake(unsigned seconds)
             else if (online_at!=(~0ull>>1) && now-online_at>75000000ull) {
                 static const char marker_path[]="/var/tmp/redwood-cell/watchdog-restart";
                 struct stat ws;
-                time_t wall_now=time(NULL),last_restart=stat(marker_path,&ws)?0:ws.st_mtime;
-                if (!cellular_watchdog_restart_allowed((long)wall_now,(long)last_restart)) {
+                int has_last_restart=stat(marker_path,&ws)==0;
+                time_t wall_now=time(NULL),last_restart=has_last_restart?ws.st_mtime:0;
+                if (!cellular_watchdog_restart_allowed(has_last_restart,(long)wall_now,(long)last_restart)) {
                     printf("cellular: watchdog: still unregistered, but a modem reset was already made within 15 min; leaving it up\n");fflush(stdout);
                     online_at=~0ull>>1;
                 } else {
@@ -1230,8 +1231,9 @@ static int online_handshake(unsigned seconds)
             if (probe && now-probe>20000000ull && pp_rx==rx_at_probe) {
                 /* pp_rx counts every downlink packet, IMS included: silent means nothing at all came back. The internet
                  * can be blocked while the modem is fine (an expired data pack): at most one restart per 15 minutes */
-                struct stat ws;time_t last=stat("/var/tmp/redwood-cell/watchdog-restart",&ws)?0:ws.st_mtime;
-                if (time(NULL)-last<900) {
+                struct stat ws;int has_last_restart=stat("/var/tmp/redwood-cell/watchdog-restart",&ws)==0;
+                time_t last=has_last_restart?ws.st_mtime:0;
+                if (!cellular_watchdog_restart_allowed(has_last_restart,(long)time(NULL),(long)last)) {
                     if (probe!=1) {printf("cellular: watchdog: downlink silent, but a restart was made less than 15 min ago; waiting\n");fflush(stdout);}
                     probe=1;
                 } else {
