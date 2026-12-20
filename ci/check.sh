@@ -20,6 +20,8 @@ cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/bsd/sys tools/tests/gpu_poli
 "$test_dir/gpu-policy"
 cc -std=c11 -Wall -Wextra -Werror tools/tests/tweak_filter.c -o "$test_dir/tweak-filter"
 "$test_dir/tweak-filter"
+cc -std=c11 -Wall -Wextra -Werror tools/cellular/tests/modem_poll_test.c -o "$test_dir/modem-poll"
+"$test_dir/modem-poll"
 for file in build.sh ci/*.sh x1slte.sh y2s.sh sysimage/fetch.sh tools/y2s/*.sh userland/build.sh userland/build-gpu-y2s.sh xnu-deps/setup.sh; do
     bash -n "$file"
 done
