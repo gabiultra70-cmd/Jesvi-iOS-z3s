@@ -102,17 +102,27 @@ ln -s /var/jb/usr/lib/TweakInject "$OUT/root/var/jb/Library/MobileSubstrate/Dyna
 # the bootstrap is a snapshot, and some of it is older than the repository (debianutils, launchctl).
 # apt on the phone would upgrade them, but only over the network and only after a boot, while what is
 # in the image is what a first boot has. PREINSTALL names them; mobilesubstrate is not among them
-# because there is no such package -- ElleKit above Provides it.
+# because there is no such package -- ElleKit above Provides it. PreferenceLoader comes from the
+# palera1n rootless index below; Procursus still publishes the older 2.2.6 package.
 # OpenSSH among them: with the phone's radio up (wifi=1) a shell on the running system costs
 # seconds instead of a rebuilt image and a six-minute boot, which changes how the rest of this
 # port can be worked on. Nothing starts it -- a scenario does (userland/rc.jobs.ssh) -- and the
 # key that lets anyone in is not in the repository. dropbear would have been smaller, but its
 # package here depends on libtomcrypt1 and libtommath1, which are in no suite of this repository.
-PREINSTALL=${PREINSTALL-"debianutils launchctl preferenceloader openssh-server openssh-client openssh-sftp-server libssl3 libmd0"}
+PREINSTALL=${PREINSTALL-"debianutils launchctl openssh-server openssh-client openssh-sftp-server libssl3 libmd0"}
 if [ -n "$PREINSTALL" ]; then
 	get "$MIRROR/dists/iphoneos-arm64-rootless/$SUITE/main/binary-iphoneos-arm64/Packages" Packages
-	MIRROR="$MIRROR" python3 "$ROOT/tools/jb-preinstall.py" "$OUT/root" "$OUT/debs/Packages" "$OUT/debs" $PREINSTALL
+	MIRROR="$MIRROR" JB_ARCH=iphoneos-arm64 python3 "$ROOT/tools/jb-preinstall.py" "$OUT/root" "$OUT/debs/Packages" "$OUT/debs" $PREINSTALL
 fi
+
+# PreferenceLoader 2.2.8, the current rootless package. Install it after Procursus so its
+# PreferenceLoader.dylib and libprefs.dylib replace the older preinstall without downgrading any
+# future newer version. jb-preinstall verifies the SHA256 from the repository index and restricts
+# selection to iphoneos-arm64. It also restores ElleKit's DynamicLibraries -> TweakInject link.
+PREFERENCES_MIRROR=https://repo.palera.in
+get "$PREFERENCES_MIRROR/Packages" Packages.palera1n
+MIRROR="$PREFERENCES_MIRROR" JB_ARCH=iphoneos-arm64 python3 "$ROOT/tools/jb-preinstall.py" \
+	"$OUT/root" "$OUT/debs/Packages.palera1n" "$OUT/debs" preferenceloader
 
 # the repositories Sileo starts with: Procursus itself, where everything here came from
 mkdir -p "$OUT/root/var/jb/etc/apt/sources.list.d"
