@@ -1237,7 +1237,6 @@ static int online_handshake(unsigned seconds)
                     if (probe!=1) {printf("cellular: watchdog: downlink silent, but a restart was made less than 15 min ago; waiting\n");fflush(stdout);}
                     probe=1;
                 } else {
-                    printf("cellular: watchdog: downlink silent, restarting the modem\n");fflush(stdout);
                     static const char marker[]="downlink restart\n";
                     int fd=open("/var/tmp/redwood-cell/watchdog-restart",O_WRONLY|O_CREAT|O_TRUNC,0644);
                     int opened=fd>=0;
