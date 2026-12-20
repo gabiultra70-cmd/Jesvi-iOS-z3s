@@ -467,8 +467,8 @@ static int sbd_dump_dl(void)
     for (unsigned id=0;id<SBD_N;id++) {
         uint16_t rp,wp;unsigned len=sbd_chs[id].dl_len;
         if (ipc_load16(sbd_rp(id,1),&rp) || ipc_load16(sbd_wp(id,1),&wp)) return activity;
-        if (rp>=len || wp>=len) continue;
-        if (rp!=wp) activity=1;      /* (not a valid index: reported by the rp/wp dump) */
+        if (rp>=len || wp>=len) continue;      /* (not a valid index: reported by the rp/wp dump) */
+        if (rp!=wp) activity=1;
         for (unsigned guard=0;rp!=wp && guard<len;guard++) {
             uint32_t n=0;uint8_t b[96];ipc_load(sbd_lenarr[id][1]+4*rp,&n);
             uint8_t big[2100];uint32_t show=sbd_chs[id].dl_size<sizeof(big)?sbd_chs[id].dl_size:sizeof(big);(void)b;(void)n;
