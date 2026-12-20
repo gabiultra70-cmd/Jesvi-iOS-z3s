@@ -31,8 +31,10 @@ Off until confirmed on a z3s: **camera** (108 MP HM1 + periscope need their own 
 
 - `fb_mode=1` uses 1080x2400 at the panel's fixed 120 Hz mode. FHD renders about 44% fewer
   pixels than 1440x3200, which reduces per-frame GPU work while keeping the higher refresh.
-- `perf_profile` is not implemented by this kernel and is not passed to the device. Dynamic DVFS
-  (`dvfs=2`) and the existing thermal limits remain enabled.
+- Dynamic DVFS (`dvfs=2`) and the kernel's **balanced** performance profile (`perf_profile=1`, its
+  default) are enabled. That profile keeps the 96 C big-core cutoff, caps the M5 cores at 1586 MHz
+  and the GPU at 572 MHz, and leaves the existing thermal limits active. These settings were
+  selected on the S20; z3s temperature, battery and frame pacing still need their own measurements.
 - `metal=1 camtl=1` keeps CoreAnimation on the Mali-backed Metal path used by the shared
   graphics setup. `mediamtl=0` keeps the unqualified media capture path from receiving the
   Metal device; z3s camera support remains off until its profile is confirmed.
@@ -55,11 +57,11 @@ change removes the identified startup stress load but does not establish a hardw
 
 ## App Store
 
-App Store sign-in and catalog downloads are still unsupported on this iOS 16.5 target. The current
-`STOREFRONT=1` code is an experiment and remains disabled. The newer official HackiOS store work
-is documented for its Darwin 27/iOS 27 tree; its earlier Darwin 16.5 branch still lists App Store
-content and Apple ID sign-in as unsupported. That work is not a compatible drop-in update for this
-iOS 16.5 build. See the [official Darwin 16.5 status](https://github.com/oosexgang/hakios-xnu-kernel/blob/af2c28996adea7dabcc63fe323a8170e1e8b9dd3/userland/README.md)
+On the base S20, sign-in and browsing were demonstrated with an Apple-account relay that runs on a
+separate Mac and is not part of this fresh z3s image. App installation and the account/profile tab
+still need device authorization and FairPlay provisioning. This z3s build has not been tested with
+App Store sign-in. The newer official HackiOS store work is documented for its Darwin 27/iOS 27
+tree; it is not a compatible drop-in update for this iOS 16.5 build. See the [Darwin 16.5 status](https://github.com/oosexgang/hakios-xnu-kernel/blob/af2c28996adea7dabcc63fe323a8170e1e8b9dd3/userland/README.md)
 and the [newer sapd/store integration notes](https://github.com/oosexgang/hakios-xnu-kernel/blob/af2c28996adea7dabcc63fe323a8170e1e8b9dd3/tools/sapd/README.md).
 
 ## Testing

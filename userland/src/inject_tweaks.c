@@ -34,6 +34,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "tweak_filter.h"
 
 /*
  * Both places a package may put a tweak: the one ElleKit uses now, and the one Cydia Substrate used,
@@ -154,8 +155,8 @@ wanted_here(const char *path, const char *name, const char *identifier)
 	CFStringRef mode_key, filter_key;
 	CFDataRef data;
 	CFTypeRef mode;
-	bool all, hits[3], wanted;
-	int fd, used = 0;
+	bool any, hits[3], wanted;
+	int fd;
 	uint8_t buffer[65536];
 	ssize_t n;
 
@@ -192,19 +193,13 @@ wanted_here(const char *path, const char *name, const char *identifier)
 	hits[0] = bundles != NULL && identifier != NULL && array_has(bundles, identifier);
 	hits[1] = executables != NULL && name != NULL && array_has(executables, name);
 	hits[2] = classes != NULL && array_has_class(classes);
-	/* Mode "Any" means every kind that is given has to match; by default one is enough. */
+	/* Substrate's default is All; Mode "Any" makes the listed filter types alternatives. */
 	mode_key = CFSTR("Mode");
 	mode = CFDictionaryGetValue(filter, mode_key);
-	all = mode != NULL && CFGetTypeID(mode) == CFStringGetTypeID() &&
+	any = mode != NULL && CFGetTypeID(mode) == CFStringGetTypeID() &&
 	    CFStringCompare(mode, CFSTR("Any"), 0) == kCFCompareEqualTo;
-	used = (bundles != NULL) + (executables != NULL) + (classes != NULL);
-	if (used == 0) {
-		wanted = true;
-	} else if (all) {
-		wanted = (bundles == NULL || hits[0]) && (executables == NULL || hits[1]) && (classes == NULL || hits[2]);
-	} else {
-		wanted = hits[0] || hits[1] || hits[2];
-	}
+	wanted = rw_tweak_filter_matches(bundles != NULL, hits[0], executables != NULL,
+	    hits[1], classes != NULL, hits[2], any);
 	CFRelease(plist);
 	return wanted;
 }
