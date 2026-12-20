@@ -1231,7 +1231,7 @@ static int online_handshake(unsigned seconds)
                 /* pp_rx counts every downlink packet, IMS included: silent means nothing at all came back. The internet
                  * can be blocked while the modem is fine (an expired data pack): at most one restart per 15 minutes */
                 struct stat ws;time_t last=stat("/var/tmp/redwood-cell/watchdog-restart",&ws)?0:ws.st_mtime;
-                if (time(NULL)-last<900) {
+                if (!cellular_watchdog_restart_allowed((long)time(NULL),(long)last)) {
                     if (probe!=1) {printf("cellular: watchdog: downlink silent, but a restart was made less than 15 min ago; waiting\n");fflush(stdout);}
                     probe=1;
                 } else {
