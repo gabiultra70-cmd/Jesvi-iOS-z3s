@@ -900,6 +900,21 @@ gov_touch_active(void)
 	    (redwood_touch_last_at != 0 && now - redwood_touch_last_at < tail);
 }
 
+/* Use the same rule for clock requests and the 10-second report. A
+ * periodic 10 Hz redraw must not renew the full animation floor forever. */
+static bool
+gov_frame_active(uint64_t now, bool touching)
+{
+	uint64_t hold, swap = redwood_fb_swap_at, burst = redwood_fb_burst_at;
+	if (!gov_frame || !swap || (gov_quiet && !redwood_screen_on)) {
+		return false;
+	}
+	uint32_t ms = gov_quiet && !touching ? 75 : gov_frame_hold_ms;
+	nanoseconds_to_absolutetime(ms * NSEC_PER_MSEC, &hold);
+	return rw_frame_boost(gov_quiet, touching, now < redwood_boost_until,
+	    rw_frame_active(now, swap, hold), rw_frame_active(now, burst, hold));
+}
+
 /* the lowest rung the touch booster holds cluster `g` at now (0: no boost) */
 static unsigned
 gov_touch_floor(unsigned g)
@@ -912,14 +927,9 @@ gov_touch_floor(unsigned g)
 	nanoseconds_to_absolutetime((gov_quiet ? 250 : TOUCH_TAIL_MS) * NSEC_PER_MSEC, &tail);
 	khz = redwood_touch_down_at != 0 && now - redwood_touch_down_at < head ? gov[g].touch_head :
 	    redwood_touch_last_at != 0 && now - redwood_touch_last_at < tail ? gov[g].touch_tail : 0;
-	if (gov_frame && redwood_fb_swap_at != 0 && g < sizeof(gov_frame_khz) / sizeof(gov_frame_khz[0])) {
-		uint64_t hold;
-
-		nanoseconds_to_absolutetime(gov_frame_hold_ms * NSEC_PER_MSEC, &hold);
-		if (rw_frame_boost(gov_quiet, khz != 0, now < redwood_boost_until,
-		    now - redwood_fb_swap_at < hold, redwood_fb_burst_at != 0 && now - redwood_fb_burst_at < hold) && gov_frame_khz[g] > khz) {
-			khz = gov_frame_khz[g];
-		}
+	if (g < sizeof(gov_frame_khz) / sizeof(gov_frame_khz[0]) &&
+	    gov_frame_khz[g] > khz && gov_frame_active(now, khz != 0)) {
+		khz = gov_frame_khz[g];
 	}
 	while (khz != 0 && r + 1 < GOV_RUNGS && gov[g].rung[r + 1] != 0 && gov[g].rung[r] < khz) {
 		r++;
@@ -1188,7 +1198,8 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 	unsigned quiet_ticks[NGOV] = { 0 }, idle_ticks = 0;
 	int hot = 0, level[NDOMAINS] = { 0 }, temp[4];
 	uint32_t govern = 1, govern_gpu = 1, gov_rung[NGOV], gov_low[NGOV], gov_sent[NGOV], gov_changes = 0, tick = 0;
-	uint32_t gov_boosts = 0, gov_touches = 0, gov_slow_seen = 0, gov_slow_raises = 0, gov_slow_last = 0;
+	uint32_t gov_boosts = 0, gov_wakes = 0, gov_slow_seen = 0, gov_slow_raises = 0, gov_slow_last = 0;
+	unsigned sampled_ticks = 0;
 	uint64_t gov_khz_sum[NGOV];
 
 	(void)arg;
@@ -1375,8 +1386,6 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			if (thread_block(THREAD_CONTINUE_NULL) != THREAD_AWAKENED) {
 				break;
 			}
-			uint64_t idle_now = mach_absolute_time(), burst_hold;
-			nanoseconds_to_absolutetime(gov_frame_hold_ms * NSEC_PER_MSEC, &burst_hold);
 			bool touch_active = gov_touch_active();
 			if (gov_quiet && mode >= 2 && redwood_screen_on && (long_tick || touch_active)) {
 				if (idle_ticks >= RW_IDLE_TICKS || long_tick) gov_memory(0);
@@ -1390,7 +1399,7 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			}
 			slow = redwood_mali_slow_jobs != gov_slow_seen;
 			gov_slow_seen = redwood_mali_slow_jobs;
-			gov_touches += !slow;
+			gov_wakes += !slow;
 			for (unsigned g = 0; govern && mode >= 2 && g < NGOV; g++) {
 				unsigned d, floor = gov_touch_floor(g);
 				uint32_t cap, khz;
@@ -1448,11 +1457,9 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			}
 		}
 		/* the governor: every tick */
-		if (gov_frame && redwood_fb_swap_at != 0) {
-			uint64_t hold;
-
-			nanoseconds_to_absolutetime(gov_frame_hold_ms * NSEC_PER_MSEC, &hold);
-			gov_frame_ticks += (mach_absolute_time() - redwood_fb_swap_at < hold) ? step : 0;
+		sampled_ticks += step;
+		if (gov_frame_active(mach_absolute_time(), gov_touch_active())) {
+			gov_frame_ticks += step;
 		}
 		for (unsigned g = 0; govern && mode >= 2 && g < NGOV; g++) {
 			unsigned d = 0, top = GOV_RUNGS - 1, want, floor;
@@ -1665,15 +1672,16 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			continue;
 		}
 		if (govern && mode >= 2) {
-			unsigned n = 10000 / GOV_TICK_MS;
+			unsigned n = sampled_ticks;
+			sampled_ticks = 0;
 
-			dlog("governor: 10 s: %u clock changes (%u raised the moment a finger came down, of %u touches; the GPU "
+			dlog("governor: 10 s: %u clock changes (%u immediate raises, %u non-slow wakes; the GPU "
 			    "raised to its top %u times by %u jobs over 8 ms); average cl0 %llu cl1 %llu cl2 %llu g3d %llu MHz; "
 			    "frames held the floor %u %% of the time (dvfs_frame=%u)",
-			    gov_changes, gov_boosts, gov_touches, gov_slow_raises, redwood_mali_slow_jobs - gov_slow_last,
+			    gov_changes, gov_boosts, gov_wakes, gov_slow_raises, redwood_mali_slow_jobs - gov_slow_last,
 			    gov_khz_sum[0] / n / 1000, gov_khz_sum[1] / n / 1000, gov_khz_sum[2] / n / 1000, gov_khz_sum[3] / n / 1000,
 			    gov_frame_ticks * 100 / n, gov_frame);
-			gov_boosts = gov_touches = gov_slow_raises = 0;
+			gov_boosts = gov_wakes = gov_slow_raises = 0;
 			gov_frame_ticks = 0;
 			gov_slow_last = redwood_mali_slow_jobs;
 			gov_changes = 0;

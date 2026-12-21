@@ -52,7 +52,7 @@ with additional checks when windows appear or an app becomes active.
 ## Heat and battery
 
 The z3s profile enables `dvfs_quiet=1`. The balanced limits now apply to sliding boost
-ceilings too. The frame boost floor expires after 120 ms. With no active boost the
+ceilings too. With no active boost the
 governor can step down after three quiet samples. `net_quiet=1` shortens the time Wi-Fi
 continues polling rapidly after a burst. The display stays at 60 Hz. These are changes to
 power management. On v0.8 the user reported continued overheating and poor battery life.
@@ -63,8 +63,30 @@ lasts 250 ms. After 20 light 50 ms samples, memory can drop from 2028 MHz to the
 1352 MHz level. Input, animation and sustained work restore bandwidth within the active
 profile's limits. Screen-off and thermal limits keep priority. Measure these changes on z3s.
 
-The fuel gauge now reports the [Samsung rated capacity](https://www.samsung.com/lb/business/smartphones/galaxy-s/galaxy-s20-ultra-sm-g988bzaumid/)
-of 4855 mAh. This changes reporting only. Charging and thermal protections remain enabled.
+In v0.10.0, quiet mode skips the immediate clock wakeup for an isolated redraw. A
+second frame within 55 ms still wakes the governor. After the last such pair, the
+frame floor expires after 75 ms without touch, or 120 ms during touch. The governor
+reports wakeups separately from the touchscreen's physical press count. Compare
+the frame floor with `sec_ts` and `fb:` samples over the same time interval.
+
+The board profile reports a rated design capacity of 4855 mAh. The MAX77705
+registers use a separate conversion. The raw gauge estimate and the placeholder
+cycle count cannot establish battery health. Charging and thermal protections remain enabled.
+
+## Storage
+
+On native UFS boots the disk0 capacity calculation includes only whole units whose
+GPT was matched on the controller. An extra block device enumerated by UEFI can
+otherwise inflate this number. This affects reporting only. Settings → Tweaks →
+Data volume reads the mounted /private/var filesystem directly. Its usable size
+excludes system partitions and differs from the nominal 128 GB capacity.
+
+## Release
+
+Run **Release Jesvi iOS for S20 Ultra** from the default branch with a new numeric
+version such as `0.10.0`. It publishes a regular release after verifying the fresh
+installer and Restore ZIP against the build commit and checksums. Extract the
+outer download once. Both flashable ZIPs erase user data.
 The daily image skips the boot stress test and leaves package index refresh to Sileo.
 A source review found no evidence of a continuously running crypto miner. Establishing
 the cause of the reported heat requires readings from the running phone.

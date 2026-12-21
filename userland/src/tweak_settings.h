@@ -3,6 +3,7 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <sys/sysctl.h>
+#include <sys/mount.h>
 #include <dlfcn.h>
 #import "still_wallpaper.h"
 #import "tweak_entry.h"
@@ -78,6 +79,16 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
     });
 }
 
+- (NSString *)dataVolumeSpace:(PSSpecifier *)row
+{
+    (void)row;
+    struct statfs fs;
+    if (statfs("/private/var", &fs) != 0 || strcmp(fs.f_mntonname, "/private/var") != 0 ||
+        !fs.f_bsize || !fs.f_blocks || fs.f_bavail > fs.f_blocks) return @"Unavailable";
+    double gb = fs.f_bsize / 1e9;
+    return [NSString stringWithFormat:@"%.1f of %.1f GB free", fs.f_bavail * gb, fs.f_blocks * gb];
+}
+
 - (NSString *)batteryTemperature:(PSSpecifier *)row
 {
     (void)row;
@@ -109,6 +120,7 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
     NSMutableArray *rows = [NSMutableArray arrayWithObjects:
         rwGroup(@"Device", @"Choose Wallpaper above to set a still image on the Lock Screen and Home Screen."),
         value_row(@"Battery temperature", self, @selector(batteryTemperature:)),
+        value_row(@"Data volume", self, @selector(dataVolumeSpace:)),
         value_row(@"Thermal pressure", self, @selector(thermalPressure:)), nil];
     NSString *base = @"/var/jb/Library/PreferenceLoader/Preferences";
     NSError *readError = nil;
