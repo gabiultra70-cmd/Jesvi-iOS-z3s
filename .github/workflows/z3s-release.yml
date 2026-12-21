@@ -7,6 +7,11 @@ on:
         description: Public release version (e.g. 0.10.0, without v)
         required: true
         type: string
+      runner:
+        description: GitHub Mac runner (hosted uses macOS 15)
+        type: choice
+        options: [hosted, macos-26]
+        default: hosted
 permissions:
   contents: read
 concurrency:
@@ -38,6 +43,7 @@ jobs:
     secrets: inherit
     with:
       version: ${{ inputs.version }}
+      runner: ${{ inputs.runner }}
       writes: 'true'
       s20ultra: true
       outputs: twrp restore
