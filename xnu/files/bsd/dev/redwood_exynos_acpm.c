@@ -1426,7 +1426,7 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				for (unsigned g = 0; g < 3; g++) {
 					if (gov_last_busy[g] > peak) peak = gov_last_busy[g];
 				}
-				idle_ticks = rw_idle_next(idle_ticks, touch_active, peak, gov_last_busy[3]);
+				idle_ticks = rw_idle_next(idle_ticks, gov_touch_active(), peak, gov_last_busy[3]);
 			} else {
 				idle_ticks = 0;
 			}
