@@ -22,8 +22,10 @@ curl --fail --location --retry 3 --proto '=https' --max-time 120 \
     tar xzf amr.tar.gz
     cd opencore-amr-0.1.6
     flags="-target arm64-apple-ios16.0 -isysroot $SDK -O2"
+    # The amrnb makefile compiles its .cpp units in C mode (-x c).
+    # Pass target and optimization flags only, without forcing a C++ dialect.
     CC="$(xcrun -f clang)" CXX="$(xcrun -f clang++)" AR="$(xcrun -f ar)" RANLIB="$(xcrun -f ranlib)" \
-        CFLAGS="$flags" CXXFLAGS="$flags -std=c++14" \
+        CFLAGS="$flags" CXXFLAGS="$flags" \
         ./configure --build="$(uname -m)-apple-darwin$(uname -r)" --host=aarch64-apple-darwin \
         --prefix="$src/codec" --disable-shared --enable-static
     make -C amrnb -j4
