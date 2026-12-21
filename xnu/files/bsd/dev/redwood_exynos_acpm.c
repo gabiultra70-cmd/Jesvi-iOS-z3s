@@ -54,6 +54,7 @@
 #include <sys/redwood_dbgport.h>
 #include <sys/redwood_power_policy.h>
 #include <sys/redwood_gpu_policy.h>
+#include <sys/redwood_interactive.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern void loader_log_line(const char *line);
@@ -842,6 +843,7 @@ extern uint32_t redwood_mali_slow_jobs;
 /* A short frame hold must still span the 100 ms wake threshold in present().
  * A touch or wake has its own longer hold and continues to win. */
 static uint32_t gov_quiet;
+int redwood_fb_track_bursts;
 static uint32_t gov_frame_hold_ms = 300;
 
 /* Under pressure, prefer sleeping for the GPU interrupt over spinning on
@@ -853,7 +855,7 @@ redwood_gpu_prefer_irq(void)
 	return gov_quiet && (!redwood_screen_on || (prof_lpm && redwood_lowpower) ||
 	    os_atomic_load(&thermal_pressure, relaxed) >= 20);
 }
-uint64_t redwood_fb_swap_at;
+uint64_t redwood_fb_swap_at, redwood_fb_burst_at;
 /*
  * The wake boost (B, 2026-11-06): the frame floor held until redwood_boost_until -- set for 1 s by a power/volume key
  * press (redwood_exynos_keys.c) and by the display coming on (MiniIOMobileFramebuffer::displayPower), so the lock
@@ -887,6 +889,17 @@ SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl1, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_
 SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl2, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_frame_khz[2], 0, "frame floor, M5 kHz");
 SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_g3d, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_frame_khz[3], 0, "frame floor, GPU kHz");
 
+static bool
+gov_touch_active(void)
+{
+	uint64_t now = mach_absolute_time(), head, tail;
+
+	nanoseconds_to_absolutetime(TOUCH_HEAD_MS * NSEC_PER_MSEC, &head);
+	nanoseconds_to_absolutetime((gov_quiet ? 250 : TOUCH_TAIL_MS) * NSEC_PER_MSEC, &tail);
+	return (redwood_touch_down_at != 0 && now - redwood_touch_down_at < head) ||
+	    (redwood_touch_last_at != 0 && now - redwood_touch_last_at < tail);
+}
+
 /* the lowest rung the touch booster holds cluster `g` at now (0: no boost) */
 static unsigned
 gov_touch_floor(unsigned g)
@@ -896,14 +909,15 @@ gov_touch_floor(unsigned g)
 	unsigned r = 0;
 
 	nanoseconds_to_absolutetime(TOUCH_HEAD_MS * NSEC_PER_MSEC, &head);
-	nanoseconds_to_absolutetime(TOUCH_TAIL_MS * NSEC_PER_MSEC, &tail);
+	nanoseconds_to_absolutetime((gov_quiet ? 250 : TOUCH_TAIL_MS) * NSEC_PER_MSEC, &tail);
 	khz = redwood_touch_down_at != 0 && now - redwood_touch_down_at < head ? gov[g].touch_head :
 	    redwood_touch_last_at != 0 && now - redwood_touch_last_at < tail ? gov[g].touch_tail : 0;
 	if (gov_frame && redwood_fb_swap_at != 0 && g < sizeof(gov_frame_khz) / sizeof(gov_frame_khz[0])) {
 		uint64_t hold;
 
 		nanoseconds_to_absolutetime(gov_frame_hold_ms * NSEC_PER_MSEC, &hold);
-		if ((now - redwood_fb_swap_at < hold || now < redwood_boost_until) && gov_frame_khz[g] > khz) {
+		if (rw_frame_boost(gov_quiet, khz != 0, now < redwood_boost_until,
+		    now - redwood_fb_swap_at < hold, redwood_fb_burst_at != 0 && now - redwood_fb_burst_at < hold) && gov_frame_khz[g] > khz) {
 			khz = gov_frame_khz[g];
 		}
 	}
@@ -1141,6 +1155,29 @@ profile_cap(unsigned d, uint32_t cap, int prof)
 	return p && (!cap || p < cap) ? p : cap;
 }
 
+/* Only the clock thread changes memory rates. Wake immediately for input or
+ * a real animation, without ever raising a screen-off or Low Power Mode cap. */
+static void
+gov_memory(int idle)
+{
+	static uint32_t sent;
+	static unsigned failures;
+	unsigned m = 0;
+	while (m < NDOMAINS && domains[m].domain != D_MIF) {
+		m++;
+	}
+	if (m == NDOMAINS || !targets[m]) return;
+	int profile = power_profile();
+	uint32_t khz = rw_mif_limit(profile_cap(m, targets[m], profile), idle);
+	int changed = governor_set_rate(D_MIF, khz, &sent);
+	if (changed > 0) {
+		dlog("power: %s: memory %u MHz", profile == PROF_OFF ? "screen off" :
+		    profile == PROF_LPM ? "Low Power Mode" : idle ? "idle" : "active", khz / 1000);
+	} else if (changed < 0 && failures++ < 5) {
+		dlog("power: memory %u MHz NOT taken, retrying", khz / 1000);
+	}
+}
+
 static void
 acpm_thread(void *arg, wait_result_t wr_unused)
 {
@@ -1148,7 +1185,7 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 	struct redwood_cooling_state cooling[4] = {0};
 	struct redwood_gpu_policy gpu_policy = {0};
 	int bl_step = 0, therm_fast = 0;
-	unsigned quiet_ticks[NGOV] = { 0 };
+	unsigned quiet_ticks[NGOV] = { 0 }, idle_ticks = 0;
 	int hot = 0, level[NDOMAINS] = { 0 }, temp[4];
 	uint32_t govern = 1, govern_gpu = 1, gov_rung[NGOV], gov_low[NGOV], gov_sent[NGOV], gov_changes = 0, tick = 0;
 	uint32_t gov_boosts = 0, gov_touches = 0, gov_slow_seen = 0, gov_slow_raises = 0, gov_slow_last = 0;
@@ -1161,6 +1198,7 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 	PE_parse_boot_argn("dvfs_quiet", &gov_quiet, sizeof(gov_quiet));
 	if (gov_quiet) {
 		gov_frame_hold_ms = 120;
+		redwood_fb_track_bursts = 1;
 	}
 	PE_parse_boot_argn("dvfs_hot", &hot_at, sizeof(hot_at));
 	PE_parse_boot_argn("dvfs_gov", &govern, sizeof(govern));
@@ -1337,6 +1375,13 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			if (thread_block(THREAD_CONTINUE_NULL) != THREAD_AWAKENED) {
 				break;
 			}
+			uint64_t idle_now = mach_absolute_time(), burst_hold;
+			nanoseconds_to_absolutetime(gov_frame_hold_ms * NSEC_PER_MSEC, &burst_hold);
+			bool touch_active = gov_touch_active();
+			if (gov_quiet && mode >= 2 && redwood_screen_on && (long_tick || touch_active)) {
+				if (idle_ticks >= RW_IDLE_TICKS || long_tick) gov_memory(0);
+				idle_ticks = 0;
+			}
 			if (long_tick && redwood_screen_on) {
 				break;                  /* the display is back: a normal tick now, not in up to 500 ms */
 			}
@@ -1375,33 +1420,17 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				}
 			}
 		}
-		/* memory per power profile (on change only) */
 		if (mode >= 2) {
-			static int mif_prof = -1, mif_efficiency = -1;
-			int prof = power_profile(), eff = efficiency_active(D_MIF);
-
-			if (prof != mif_prof || eff != mif_efficiency) {
-				unsigned m = 0;
-				uint32_t khz;
-
-				while (m < NDOMAINS && domains[m].domain != D_MIF) {
-					m++;
+			if (gov_quiet && prof_sleep && redwood_screen_on && govern && govern_gpu) {
+				int peak = 0;
+				for (unsigned g = 0; g < 3; g++) {
+					if (gov_last_busy[g] > peak) peak = gov_last_busy[g];
 				}
-				khz = m < NDOMAINS && targets[m] ? profile_cap(m, targets[m], prof) : 0;
-				if (khz != 0 && set_rate(D_MIF, khz) == 0) {
-					dlog("power: %s: memory %u MHz%s", prof == PROF_OFF ? "screen off" : prof == PROF_LPM ?
-					    "Low Power Mode" : "normal", khz / 1000, prof == PROF_NORMAL ? "" : ", clusters and GPU capped");
-					mif_prof = prof;
-					mif_efficiency = eff;
-					dlog("efficiency: %s", eff ? "on" : "off");
-				} else if (khz != 0) {
-					static uint32_t told;
-
-					if (told++ < 5) {
-						dlog("power: memory %u MHz NOT taken (profile %d): tried again next tick", khz / 1000, prof);
-					}
-				}
+				idle_ticks = rw_idle_next(idle_ticks, touch_active, peak, gov_last_busy[3]);
+			} else {
+				idle_ticks = 0;
 			}
+			gov_memory(idle_ticks >= RW_IDLE_TICKS);
 		}
 		/* Fixed-clock boot overrides must honor the same runtime caps as the governor. */
 		for (unsigned g = 0; mode >= 2 && g < NGOV; g++) {
@@ -1473,6 +1502,9 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				if (fit > gov_rung[g] || (quiet_ticks[g] >= 3 && fit < gov_rung[g])) {
 					want = fit;
 					gov_low[g] = 0;
+				} else if (gov_quiet && fit == gov_rung[g]) {
+					/* A steady frame breaks the previous downshift streak. */
+					gov_low[g] = 0;
 				} else if (fit < gov_rung[g] && ++gov_low[g] >= GOV_DOWN_TICKS) {
 					want = gov_rung[g] - 1;
 					gov_low[g] = 0;
@@ -1492,6 +1524,13 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			khz = gov[g].rung[want];
 			khz = khz > targets[d] ? targets[d] : khz;
 			khz = cap != 0 && khz > cap ? cap : khz;
+			/* Drop unreachable rungs now rather than count down from
+			 * the uncapped peak after a brief load spike. */
+			if (gov_quiet) {
+				while (gov_rung[g] > 0 && gov[g].rung[gov_rung[g]] > khz) {
+					gov_rung[g]--;
+				}
+			}
 			gov_khz_sum[g] += (uint64_t)khz * step;
 			if (khz != gov_sent[g]) {
 				if (governor_set_rate(domains[d].domain, khz, &gov_sent[g]) < 0) {

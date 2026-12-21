@@ -74,6 +74,8 @@ SYSCTL_UINT(_kern, OID_AUTO, redwood_fb_shown_sid, CTLFLAG_RD | CTLFLAG_LOCKED, 
     "the IOSurface id of the frame on the panel");
 
 extern "C" void redwood_tl(const char * format, ...) __printflike(1, 2);
+extern "C" int redwood_fb_track_bursts;
+extern "C" uint64_t redwood_fb_burst_at;
 extern "C" uint64_t redwood_fb_swap_at;        /* the clock governor's frame floor (redwood_exynos_acpm.c, dvfs_frame=) */
 extern "C" int redwood_gov_wake;
 extern "C" void redwood_gov_boost(uint32_t ms);
@@ -3126,8 +3128,15 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 		uint64_t last = redwood_fb_swap_at, gap;
 
 		nanoseconds_to_absolutetime(100 * NSEC_PER_MSEC, &gap);
+		uint64_t burstGap;
+		nanoseconds_to_absolutetime(55 * NSEC_PER_MSEC, &burstGap);
+		bool newBurst = false;
+		if (redwood_fb_track_bursts && last != 0 && now - last <= burstGap) {
+			newBurst = redwood_fb_burst_at == 0 || now - redwood_fb_burst_at > gap;
+			redwood_fb_burst_at = now;
+		}
 		redwood_fb_swap_at = now;
-		if (last == 0 || now - last > gap) {
+		if (last == 0 || now - last > gap || newBurst) {
 			thread_wakeup((event_t) &redwood_gov_wake);
 		}
 	}

@@ -18,6 +18,8 @@ cc -std=c99 -Wall -Wextra -Werror tools/release/tests/clock_test.c -o "$test_dir
 "$test_dir/clock"
 cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/bsd/sys tools/tests/gpu_policy.c -o "$test_dir/gpu-policy"
 "$test_dir/gpu-policy"
+cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/bsd/sys tools/tests/interactive.c -o "$test_dir/interactive"
+"$test_dir/interactive"
 cc -std=c11 -Wall -Wextra -Werror tools/tests/tweak_filter.c -o "$test_dir/tweak-filter"
 "$test_dir/tweak-filter"
 cc -std=c11 -Wall -Wextra -Werror tools/cellular/tests/modem_poll_test.c -o "$test_dir/modem-poll"

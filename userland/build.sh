@@ -84,6 +84,9 @@ source ./software-passcode-config.sh
 CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-builtin -Wall -Wextra"
 LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
 DYN="xnu-clang -arch arm64 -isysroot ${THEOS:-$HOME/theos}/sdks/iPhoneOS16.5.sdk -O1"
+if [ "${JESVI_TARGET:-}" = z3s ]; then
+	DYN="$DYN -DRW_METAL_PERF=0"
+fi
 IOS=${IOS_INPUT_DIR:-../sysimage}
 CACHE=$IOS/20F66__iPhone10,3_6
 # ios165/rootfs and ios165/cryptex must be this copy's own directories of hard links, the way
@@ -190,11 +193,6 @@ fi
 # --- the small image ------------------------------------------------------------------------------
 rm -rf root
 mkdir -p root/sbin root/bin root/etc root/share root/LaunchDaemons
-# Let SpringBoard decide when to show the lock-screen poster gallery on z3s.
-# The marker belongs to this image, never to the user's writable wallpaper store.
-if [ "${JESVI_TARGET:-}" = z3s ]; then
-	: > root/etc/native-poster-switcher
-fi
 cp obj/init root/sbin/init
 cp obj/child root/bin/child
 # The data volume into the flash and back (src/var_store.c), and the job that saves it when a run
@@ -628,6 +626,9 @@ if [ -d $IOS/rootfs/usr/lib ]; then
 	mkdir -p root/dev root/private/var
 	mkdir -p root/lib
 	cp obj/libredwood.dylib obj/libredwood-sb.dylib root/lib/
+	if [ "${JESVI_TARGET:-}" = z3s ] && [ -z "$PREBUILT" ]; then
+		cp obj/z3s-cellular/libredwood-still.dylib root/lib/
+	fi
 	[ ! -f obj/libredwood-touchid-ui.dylib ] || cp obj/libredwood-touchid-ui.dylib root/lib/
 	[ -f obj/libredwood-media.dylib ] && cp obj/libredwood-media.dylib root/lib/     # (as with cpu_test)
 	[ -f obj/libredwood-store.dylib ] && cp obj/libredwood-store.dylib root/lib/

@@ -257,6 +257,8 @@ static BOOL provider_alive(void)
 }
 @end
 
+#include "tweak_settings.h"
+
 static NSArray *(*root_specifiers)(id, SEL);
 static Class hooked_class;
 static BOOL hooked;
@@ -302,6 +304,11 @@ static NSArray *cellular_root_specifiers(id self, SEL command)
     NSArray *original = root_specifiers(self, command);
     if (![original isKindOfClass:NSArray.class]) return original;
     NSMutableArray *items = [original mutableCopy];
+    // A previous call may already have stored our row in the root list.
+    for (PSSpecifier *s in original) {
+        if ([s respondsToSelector:@selector(propertyForKey:)] &&
+            [[s propertyForKey:@"id"] isEqual:RWTweaksID]) [items removeObjectIdenticalTo:s];
+    }
     NSUInteger insert = NSNotFound;
     for (NSUInteger i = 0; i < items.count; i++) {
         id item = items[i];
@@ -315,8 +322,12 @@ static NSArray *cellular_root_specifiers(id self, SEL command)
         if ([identifier isEqual:@"Bluetooth"]) insert = i + 1;
     }
     if (insert == NSNotFound) {
-        /* Avoid an unexpected layout when the root list isn't initialized yet. */
-        return original;
+        if (!items.count) return original;
+        // A custom Settings layout may omit the network section.
+        // Attach to the last existing group so repeated reads do not add sections.
+        [items addObject:rwTweaksRow()];
+        store_specifiers(self,items);
+        return items;
     }
     PSSpecifier *cell = [PSSpecifier preferenceSpecifierNamed:@"Cellular" target:nil
         set:NULL get:NULL detail:RWCellularSettingsController.class cell:1 edit:Nil];
@@ -324,6 +335,7 @@ static NSArray *cellular_root_specifiers(id self, SEL command)
     [cell setProperty:@YES forKey:@"enabled"];
     [cell setProperty:cellular_icon() forKey:@"iconImage"];
     [items insertObject:cell atIndex:MIN(insert, items.count)];
+    [items insertObject:rwTweaksRow() atIndex:MIN(insert+1,items.count)];
     store_specifiers(self, items);
     static dispatch_once_t row_once;
     dispatch_once(&row_once, ^{ diagnostic("cellular-row-ready"); });

@@ -37,4 +37,8 @@ xcrun clang -target arm64-apple-ios16.0 -isysroot "$SDK" -O2 -fobjc-arc -fblocks
     -dynamiclib -framework Foundation -install_name /var/jb/usr/lib/TweakInject/RedwoodSMS.dylib \
     userland/src/sms_bridge.m -o "$out/RedwoodSMS.dylib"
 codesign --force --sign - --timestamp=none "$out/RedwoodSMS.dylib"
+xcrun clang -target arm64-apple-ios16.5 -isysroot "$SDK" -O2 -Wall -Wextra -Werror -fobjc-arc -fblocks \
+    -dynamiclib -framework Foundation -framework UIKit -framework CoreGraphics -framework ImageIO \
+    -install_name /redwood/lib/libredwood-still.dylib userland/src/still_wallpaper.m -o "$out/libredwood-still.dylib"
+codesign --force --sign - --timestamp=none "$out/libredwood-still.dylib"
 CC="$(xcrun -f clang)" CELLULAR_SDK="$SDK" CELLULAR_OUT="$out" bash tools/cellular/build-ui.sh
