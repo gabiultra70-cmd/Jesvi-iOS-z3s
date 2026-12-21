@@ -1364,8 +1364,11 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			if (thread_block(THREAD_CONTINUE_NULL) != THREAD_AWAKENED) {
 				break;
 			}
+			uint64_t idle_now = mach_absolute_time(), burst_hold;
+			nanoseconds_to_absolutetime(gov_frame_hold_ms * NSEC_PER_MSEC, &burst_hold);
+			bool recent_frame = rw_frame_active(idle_now, redwood_fb_burst_at, burst_hold);
 			if (gov_quiet && mode >= 2 && redwood_screen_on &&
-			    (long_tick || gov_touch_floor(0) || redwood_mali_slow_jobs != gov_slow_seen)) {
+			    (long_tick || gov_touch_floor(0) || recent_frame)) {
 				if (idle_ticks >= RW_IDLE_TICKS || long_tick) gov_memory(0);
 				idle_ticks = 0;
 			}
@@ -1413,7 +1416,7 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				for (unsigned g = 0; g < 3; g++) {
 					if (gov_last_busy[g] > peak) peak = gov_last_busy[g];
 				}
-				idle_ticks = rw_idle_next(idle_ticks, gov_touch_floor(0) != 0, peak, gov_last_busy[3]);
+				idle_ticks = rw_idle_next(idle_ticks, gov_touch_floor(0) != 0 || recent_frame, peak, gov_last_busy[3]);
 			} else {
 				idle_ticks = 0;
 			}

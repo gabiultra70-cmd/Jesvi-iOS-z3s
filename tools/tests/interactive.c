@@ -1,8 +1,14 @@
 #include <assert.h>
+#include <stdint.h>
 #include "redwood_interactive.h"
 
 int main(void)
 {
+    assert(!rw_frame_active(100,0,20));
+    assert(!rw_frame_active(90,91,20));
+    assert(rw_frame_active(91,91,20));
+    assert(rw_frame_active(110,91,20));
+    assert(!rw_frame_active(111,91,20));
     unsigned ticks = 0;
     for (unsigned i = 1; i < 20; i++) {
         ticks = rw_idle_next(ticks, 0, 20, 2);

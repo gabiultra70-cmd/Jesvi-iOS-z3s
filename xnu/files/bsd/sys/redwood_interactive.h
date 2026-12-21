@@ -6,6 +6,12 @@
 
 /* Give sustained activity the full memory bandwidth again immediately.
  * Require one second of low work to enter, use a wider band to stay there. */
+static inline int
+rw_frame_active(uint64_t now, uint64_t frame, uint64_t hold)
+{
+    return frame != 0 && now >= frame && now - frame < hold;
+}
+
 static inline unsigned
 rw_idle_next(unsigned ticks, int interactive, int peak_cpu, int gpu)
 {
