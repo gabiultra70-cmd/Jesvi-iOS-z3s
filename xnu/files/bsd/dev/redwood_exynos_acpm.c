@@ -889,6 +889,17 @@ SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl1, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_
 SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_cl2, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_frame_khz[2], 0, "frame floor, M5 kHz");
 SYSCTL_UINT(_kern_redwood, OID_AUTO, ffl_g3d, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_frame_khz[3], 0, "frame floor, GPU kHz");
 
+static bool
+gov_touch_active(void)
+{
+	uint64_t now = mach_absolute_time(), head, tail;
+
+	nanoseconds_to_absolutetime(TOUCH_HEAD_MS * NSEC_PER_MSEC, &head);
+	nanoseconds_to_absolutetime((gov_quiet ? 250 : TOUCH_TAIL_MS) * NSEC_PER_MSEC, &tail);
+	return (redwood_touch_down_at != 0 && now - redwood_touch_down_at < head) ||
+	    (redwood_touch_last_at != 0 && now - redwood_touch_last_at < tail);
+}
+
 /* the lowest rung the touch booster holds cluster `g` at now (0: no boost) */
 static unsigned
 gov_touch_floor(unsigned g)
@@ -1366,9 +1377,8 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			}
 			uint64_t idle_now = mach_absolute_time(), burst_hold;
 			nanoseconds_to_absolutetime(gov_frame_hold_ms * NSEC_PER_MSEC, &burst_hold);
-			bool recent_frame = rw_frame_active(idle_now, redwood_fb_burst_at, burst_hold);
-			if (gov_quiet && mode >= 2 && redwood_screen_on &&
-			    (long_tick || gov_touch_floor(0) || recent_frame)) {
+			bool touch_active = gov_touch_active();
+			if (gov_quiet && mode >= 2 && redwood_screen_on && (long_tick || touch_active)) {
 				if (idle_ticks >= RW_IDLE_TICKS || long_tick) gov_memory(0);
 				idle_ticks = 0;
 			}
@@ -1416,7 +1426,7 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				for (unsigned g = 0; g < 3; g++) {
 					if (gov_last_busy[g] > peak) peak = gov_last_busy[g];
 				}
-				idle_ticks = rw_idle_next(idle_ticks, gov_touch_floor(0) != 0 || recent_frame, peak, gov_last_busy[3]);
+				idle_ticks = rw_idle_next(idle_ticks, touch_active, peak, gov_last_busy[3]);
 			} else {
 				idle_ticks = 0;
 			}
