@@ -509,14 +509,24 @@ if [ -d $IOS/rootfs/usr/lib ]; then
 	# phone booted with the jobs (com.redwood.telephonyd, callservicesd) but not their programs: no calls, no texts.
 	# callservicesd (5 MB, too big for this image) comes from the system image (/System/Library/Redwood/Phone).
 	mkdir -p root/seed; : > root/etc/seed.list
+	if [ "${JESVI_TARGET:-}" = z3s ] && [ -z "$PREBUILT" ]; then
+		bash ../tools/cellular/build-z3s.sh
+	fi
 	for x in redwood-ims:755:/private/var/root/redwood-ims \
 	         redwood-telephonyd:755:/private/var/jb/redwood/bin/redwood-telephonyd \
 	         libredwood-calls.dylib:755:/private/var/jb/redwood/lib/libredwood-calls.dylib \
 	         RedwoodSMS.dylib:755:/private/var/jb/usr/lib/TweakInject/RedwoodSMS.dylib \
 	         RedwoodCellular.dylib:644:/private/var/jb/usr/lib/TweakInject/RedwoodCellular.dylib; do
 		f=${x%%:*}; rest=${x#*:}; mode=${rest%%:*}; dst=${rest#*:}
-		if [ -f ../prebuilt/userland/$f ]; then cp ../prebuilt/userland/$f root/seed/$f; printf '%s\t0\t0\t%s\t/seed/%s\n' $mode $dst $f >> root/etc/seed.list
-		else echo "build.sh: prebuilt/userland/$f missing: a fresh phone will have no calls/texts piece $dst" >&2; fi
+		phone_src=../prebuilt/userland/$f
+		if [ "${JESVI_TARGET:-}" = z3s ] && [ -z "$PREBUILT" ]; then
+			case "$f" in
+				redwood-ims|RedwoodSMS.dylib|RedwoodCellular.dylib) phone_src=obj/z3s-cellular/$f ;;
+			esac
+			[ -s "$phone_src" ] || { echo "build.sh: missing phone component $phone_src" >&2; exit 1; }
+		fi
+		if [ -f "$phone_src" ]; then cp "$phone_src" "root/seed/$f"; printf '%s\t0\t0\t%s\t/seed/%s\n' "$mode" "$dst" "$f" >> root/etc/seed.list
+		else echo "build.sh: $phone_src missing: a fresh phone will have no calls/texts piece $dst" >&2; fi
 	done
 	for x in RedwoodSMS RedwoodCellular; do
 		[ -f ../tools/cellular/$x.plist ] && cp ../tools/cellular/$x.plist root/seed/$x.plist &&

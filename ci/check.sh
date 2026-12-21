@@ -22,7 +22,9 @@ cc -std=c11 -Wall -Wextra -Werror tools/tests/tweak_filter.c -o "$test_dir/tweak
 "$test_dir/tweak-filter"
 cc -std=c11 -Wall -Wextra -Werror tools/cellular/tests/modem_poll_test.c -o "$test_dir/modem-poll"
 "$test_dir/modem-poll"
-for file in build.sh ci/*.sh x1slte.sh y2s.sh sysimage/fetch.sh tools/y2s/*.sh userland/build.sh userland/build-gpu-y2s.sh xnu-deps/setup.sh; do
+cc -std=c11 -Wall -Wextra -Werror tools/cellular/tests/carrier_sms_test.c -o "$test_dir/carrier-sms"
+"$test_dir/carrier-sms"
+for file in build.sh tools/cellular/build-z3s.sh ci/*.sh x1slte.sh y2s.sh sysimage/fetch.sh tools/y2s/*.sh userland/build.sh userland/build-gpu-y2s.sh xnu-deps/setup.sh; do
     bash -n "$file"
 done
 python3 -m py_compile sysimage/*.py tools/y2s/*.py
