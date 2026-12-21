@@ -37,7 +37,7 @@ on:
       runner:
         description: GitHub macOS 15 (hosted), GitHub macOS 26, or a provisioned private Mac
         type: choice
-        options: [hosted, macos-26, self-hosted]
+        options: [hosted, macos-26, macos-15-intel, self-hosted]
         default: hosted
       mode:
         description: Install mode (fresh erases userdata; update requires existing iOS data)
@@ -155,7 +155,10 @@ jobs:
       matrix:
         target: [x1slte]
     environment: private-images
-    runs-on: &phone-runner ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted", "macOS", "exynos990-private"]') || (inputs.runner == 'macos-26' && 'macos-26' || 'macos-15') }}
+    runs-on: &phone-runner >-
+      ${{ inputs.runner == 'self-hosted' && fromJSON('["self-hosted", "macOS", "exynos990-private"]') ||
+      inputs.runner == 'macos-15-intel' && 'macos-15-intel' ||
+      inputs.runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     timeout-minutes: 360
     env: &phone-env
       RELEASE_OUT: dist/release-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.target }}

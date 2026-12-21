@@ -10,7 +10,7 @@ on:
       runner:
         description: GitHub Mac runner (hosted uses macOS 15)
         type: choice
-        options: [hosted, macos-26]
+        options: [hosted, macos-26, macos-15-intel]
         default: hosted
 permissions:
   contents: read
