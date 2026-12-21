@@ -41,6 +41,21 @@ need "$prefix/usr/lib/TweakLoader.dylib"
 need "$prefix/usr/lib/TweakInject/PreferenceLoader.dylib"
 need "$prefix/usr/lib/TweakInject/PreferenceLoader.plist"
 need "$prefix/usr/lib/libprefs.dylib"
+# PreferenceLoader links through both of these rootless paths. Its Settings
+# entries and preference bundles must also have their own writable locations.
+need "$prefix/usr/lib/libellekit.dylib"
+need "$prefix/Library/Frameworks/CydiaSubstrate.framework/CydiaSubstrate"
+need "$prefix/Library/PreferenceBundles"
+need "$prefix/Library/PreferenceLoader/Preferences"
+python3 - "$prefix/usr/lib/TweakInject/PreferenceLoader.plist" <<'EOF'
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as stream:
+    config = plistlib.load(stream)
+if config.get("Filter") != {"Bundles": ["com.apple.Preferences"]}:
+    sys.exit("check-jb.sh: unexpected PreferenceLoader Settings filter")
+EOF
 need "$prefix/etc/ssl/certs/cacert.pem"
 need "$prefix/prep.sh"
 grep -Fq '/var/jb/bin/sh /var/jb/prep.sh' userland/rc.jobs.jb-boot || {

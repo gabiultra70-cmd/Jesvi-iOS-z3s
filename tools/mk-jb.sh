@@ -124,6 +124,21 @@ get "$PREFERENCES_MIRROR/Packages" Packages.palera1n
 MIRROR="$PREFERENCES_MIRROR" JB_ARCH=iphoneos-arm64 python3 "$ROOT/tools/jb-preinstall.py" \
 	"$OUT/root" "$OUT/debs/Packages.palera1n" "$OUT/debs" preferenceloader
 
+# The 2.2.8 package uses a bare OpenStep assignment (a .strings fragment).
+# Give the port's CFPropertyList reader an unambiguous plist dictionary.
+# Only translate that exact filter, preserving the original Settings bundle scope.
+python3 - "$OUT/root/var/jb/usr/lib/TweakInject/PreferenceLoader.plist" <<'EOF'
+from pathlib import Path
+import plistlib
+import sys
+
+path = Path(sys.argv[1])
+if path.is_symlink() or not path.is_file():
+    sys.exit("mk-jb.sh: missing regular PreferenceLoader filter")
+if b"".join(path.read_bytes().split()) == b'Filter={Bundles=("com.apple.Preferences");};':
+    path.write_bytes(plistlib.dumps({"Filter": {"Bundles": ["com.apple.Preferences"]}}))
+EOF
+
 # the repositories Sileo starts with: Procursus itself, where everything here came from
 mkdir -p "$OUT/root/var/jb/etc/apt/sources.list.d"
 cat > "$OUT/root/var/jb/etc/apt/sources.list.d/procursus.sources" <<EOF

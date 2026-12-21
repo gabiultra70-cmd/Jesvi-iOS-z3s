@@ -22,8 +22,8 @@
  *     "vibrant" views draw their content as it is: see plain_vibrancy().
  *   - A press of the side button that is long over is not taken for a long press (Siri) because
  *     SpringBoard was busy waking the display: see lock_long_press().
- *   - A long press on the lock screen's wallpaper does not open the poster switcher, which the
- *     window server here shows as a black screen: see poster_switcher_allowed().
+ *   - z3s delegates lock-screen wallpaper selection to SpringBoard. Older
+ *     profiles suppress the switcher: see poster_switcher_allowed().
  *   - Darwin notifications as a remote control, for scripts (rwtouch notify NAME):
  *       com.redwood.unlock      what the lock screen does after "swipe up to open"
  *       com.redwood.layers      write down the layers SpringBoard has on the screen: see layers()
@@ -952,9 +952,9 @@ unlock(void)
  * renderer, so what is left is the black layer under it, until a swipe up takes the switcher
  * away. Why is not known: the display is not in secure mode, SpringBoard counts the user as
  * authenticated, the same nesting of hosted contexts works for the wallpaper itself.
- * Until it is, the switcher is not offered, the way SpringBoard itself withholds it where it has
- * none (an iPad, Guided Access): its policy says the capability is not there, and the long press
- * does nothing.
+ * Keep the workaround on older profiles. On z3s we leave the native policy
+ * method intact so iOS evaluates the actual gesture and authentication state.
+ * This is unrelated to the placeholder overlay in the app switcher below.
  */
 static BOOL
 poster_switcher_allowed(__unused id self, __unused SEL selector, id *explanation)
@@ -1716,8 +1716,11 @@ redwood_springboard_init(void)
 	plain_vibrancy();
 	original_lock_long_press = (void (*)(id, SEL, id))replace_method("SBLockHardwareButton", "longPress:", 0x1c4f6ab44UL,
 	    (IMP)lock_long_press);
-	poster_switcher = replace_method("SBMainDisplayPolicyAggregator", "_allowsCapabilityPosterSwitcherWithExplanation:",
-	    0x1c507e0fcUL, (IMP)poster_switcher_allowed);
+	poster_switcher = NULL;
+	if (access("/redwood/etc/native-poster-switcher", F_OK) != 0) {
+		poster_switcher = replace_method("SBMainDisplayPolicyAggregator", "_allowsCapabilityPosterSwitcherWithExplanation:",
+		    0x1c507e0fcUL, (IMP)poster_switcher_allowed);
+	}
 	original_switcher_wallpaper_overlay = (void (*)(id, SEL))replace_method("SBAppSwitcherPageView",
 	    "_createOrDestroyWallpaperOverlayView", 0x1c4af7860UL, (IMP)switcher_wallpaper_overlay);
 	/*
@@ -1746,7 +1749,7 @@ redwood_springboard_init(void)
 	    activation ? "answered here" : "NOT replaced", original_set_setup_required_reason ? "refused" : "NOT replaced",
 	    snapshot_format ? "as JPEG" : "NOT changed", original_lock_long_press ? "checked" : "NOT checked",
 	    battery_lvl ? "from QG" : "NOT replaced", battery_st ? "from QG" : "NOT replaced",
-	    poster_switcher ? "not offered" : "NOT withheld");
+	    poster_switcher ? "withheld" : "native policy");
 	wifi_bars_start();
 	quick_actions_start();
 	volume_watch_start();
