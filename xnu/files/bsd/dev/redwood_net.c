@@ -277,8 +277,10 @@ net_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	uint64_t said = 0, total;
 	unsigned quiet = 0;
+	uint32_t net_quiet = 0;
 
 	PE_parse_boot_argn("net_scroff_poll", &net_scroff_poll, sizeof(net_scroff_poll));
+	PE_parse_boot_argn("net_quiet", &net_quiet, sizeof(net_quiet));
 	for (unsigned tick = 1;; tick++) {
 		quiet = net_link->poll != NULL && net_link->poll() ? 0 : quiet + 1;
 		/* about once a minute, if anything has moved since */
@@ -299,7 +301,14 @@ net_thread(__unused void *parameter, __unused wait_result_t result)
 			delay_for_interval(quiet < 25 ? 2 : quiet < 75 ? 10 : 100, NSEC_PER_MSEC);
 			continue;
 		}
-		delay_for_interval(quiet < 100 ? 2 : quiet < 1100 ? 10 : 25, NSEC_PER_MSEC);
+		/* Sparse broadcasts used to restart a ten-second fast polling tail.
+		 * Retain the 2 ms cadence during traffic and the 25 ms worst-case
+		 * screen-on wait, reach the idle tier after 1.1 s. */
+		if (net_quiet) {
+			delay_for_interval(quiet < 50 ? 2 : quiet < 150 ? 10 : 25, NSEC_PER_MSEC);
+		} else {
+			delay_for_interval(quiet < 100 ? 2 : quiet < 1100 ? 10 : 25, NSEC_PER_MSEC);
+		}
 	}
 }
 

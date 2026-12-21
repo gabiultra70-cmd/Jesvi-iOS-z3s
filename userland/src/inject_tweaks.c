@@ -24,11 +24,13 @@
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
 #include <objc/runtime.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -254,6 +256,50 @@ load_the_tweaks(void)
 	}
 }
 
+/*
+ * PreferenceLoader picks its Settings controller once, in its constructor.
+ * During early insertion the main bundle or PreferencesUI can still be absent.
+ * Coalesce dyld callbacks and do all class checks and dlopen work on the main
+ * queue, outside dyld's image callback. Leave other processes synchronous.
+ */
+static atomic_bool settings_queued;
+
+static bool
+settings_ready(void)
+{
+	char identifier[256];
+
+	return objc_getClass("PSUIPrefsListController") != Nil &&
+	    bundle_identifier(identifier, sizeof(identifier));
+}
+
+static void
+load_settings(void *fallback)
+{
+	static bool loaded;   /* main queue only */
+
+	if (loaded) {
+		return;
+	}
+	atomic_store(&settings_queued, false);
+	if (fallback == NULL && !settings_ready()) {
+		return;
+	}
+	loaded = true;
+	atomic_store(&settings_queued, true);    /* ignore all further images */
+	load_the_tweaks();
+}
+
+static void
+settings_image_added(const struct mach_header *header, intptr_t slide)
+{
+	(void)header;
+	(void)slide;
+	if (!atomic_exchange(&settings_queued, true)) {
+		dispatch_async_f(dispatch_get_main_queue(), NULL, load_settings);
+	}
+}
+
 __attribute__((constructor))
 static void
 redwood_tweaks_init(void)
@@ -264,5 +310,13 @@ redwood_tweaks_init(void)
 		return;
 	}
 	done = true;
+	const char *name = executable_name();
+	if (name != NULL && strcmp(name, "Preferences") == 0 && !settings_ready()) {
+		_dyld_register_func_for_add_image(settings_image_added);
+		/* Preserve the ordinary filter scan even on a different Settings layout. */
+		dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
+		    dispatch_get_main_queue(), &settings_queued, load_settings);
+		return;
+	}
 	load_the_tweaks();
 }

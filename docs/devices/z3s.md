@@ -40,37 +40,50 @@ Off until confirmed on a z3s: **camera** (108 MP HM1 + periscope need their own 
 - `metal=1 camtl=1` keeps CoreAnimation on the Mali-backed Metal path used by the shared
   graphics setup. `mediamtl=0` keeps the unqualified media capture path from receiving the
   Metal device; z3s camera support remains off until its profile is confirmed.
-- The Mali queue wait uses the driver's 2000 microsecond default. The earlier 250 microsecond
-  setting has no z3s frame-pacing measurements behind it.
-
-The 60 Hz default trades some motion smoothness for lower display and composition work. The
-balanced CPU/GPU profile is unchanged. These are source defaults, not measured battery or temperature
-results; z3s remains a hardware-unqualified target.
+- When GPU interrupts are available, the Mali queue can sleep immediately during thermal
+  throttling, Low Power Mode or screen-off operation. Active rendering retains the normal
+  2 ms spin budget.
 
 ## Heat and battery
 
-The normal build now skips the `rc.jobs` diagnostic workload, which included a multi-core CPU stress
-run lasting up to 240 seconds. Without a package prefix, it uses an empty `rc.jobs.daily` job. With
-Sileo staged, it runs only `rc.jobs.jb-boot` to prepare the prefix and register its apps; it does not
-refresh package lists or run the stress tests during startup.
+The z3s profile enables `dvfs_quiet=1`. The balanced limits now apply to sliding boost
+ceilings too. The frame boost floor expires after 120 ms. With no active boost the
+governor can step down after three quiet samples. `net_quiet=1` shortens the time Wi-Fi
+continues polling rapidly after a burst. The display stays at 60 Hz. These are changes to
+power management. Battery life, temperature and frame pacing still need measurements on a phone.
 
-The thermal notification bridge checks the kernel every 500 ms while nominal and every 250 ms when
-hot or when a sample is unavailable. Kernel thermal caps remain on the existing schedule. The modem
-worker polls at 10 ms while online and idle, and returns to 1 ms when it sees activity; that short
-wake-up window is preserved for call, SMS and data responsiveness.
+The fuel gauge now reports the [Samsung rated capacity](https://www.samsung.com/lb/business/smartphones/galaxy-s/galaxy-s20-ultra-sm-g988bzaumid/)
+of 4855 mAh. This changes reporting only. Charging and thermal protections remain enabled.
+The daily image skips the boot stress test and leaves package index refresh to Sileo.
+A source review found no evidence of a continuously running crypto miner. Establishing
+the cause of the reported heat requires readings from the running phone.
 
-The 60 Hz default was added after the report of rapid heating while the home screen was open. It
-reduces panel scan and composition work, but its effect on temperature and battery must be measured
-on the phone.
+## Cellular and Messages
 
-No always-on crypto daemon or miner was found in the repository. The crypto code found is ordinary
-kernel support. Heat and battery life still need measurement on a booted SM-G988B; this source
-change does not establish a hardware battery result.
+Fresh z3s images compile the modem service, IMS client, Messages bridge and Cellular
+settings from source. The SIM's home network selects the profile. For DIGI Romania
+(226-05), the image uses the [monthly plan APN](https://www.digi.ro/servicii/telefonie-mobila/optim/digi-mobil-optim-2)
+`internet` unless overridden. The IMS realm uses `mnc005`. Local ten-digit Romanian numbers
+use +40 and short numbers retain their original digits. The status bar drops stale modem
+readings. A network code by itself does not establish that calls work.
 
-The rootless prefix now stages PreferenceLoader 2.2.8 and its `libprefs.dylib`, from the palera1n
-rootless package index. The earlier bundled PreferenceLoader was 2.2.6. Redwood's tweak loader still
-injects into Preferences. The new package version and file placement are checked during the build;
-actual settings-pane display still needs confirmation on the phone.
+The separate IMS connection can start without an IPv6 internet connection. IMS still
+requires its own IPv6 connection and carrier registration. IPv4-only data and PAP support
+remain unverified. Messages can receive texts from both the modem and IMS. Outgoing DIGI
+texts require a network service centre learned from an incoming IMS text. Keep a working
+phone available for calls, including emergencies.
+
+## Settings and wallpapers
+
+The rootless prefix stages PreferenceLoader 2.2.8 with a Settings-specific filter.
+The loader waits for the Settings controller to load before scanning tweaks. Each tweak
+still needs a compatible preference bundle. After installing one, follow Sileo's respring
+prompt and fully close and reopen Settings.
+
+A fresh z3s install leaves the system's iOS 16 wallpaper assets in place and skips the
+custom photo preset. It restores the native Lock Screen long press and gallery services.
+The exact default artwork and the gallery's remote views need on-device verification.
+Previous port builds could show a black remote view.
 
 ## App Store
 
@@ -86,9 +99,15 @@ and the [newer sapd/store integration notes](https://github.com/oosexgang/hakios
 1. TWRP, unlocked bootloader, Android backed up (fresh install erases userdata).
 2. Flash the `z3s` ZIP. It refuses any phone that is not an SM-G988B, or whose boot, recovery or
    super partition differs.
-3. Report: does iOS reach the lock screen, is the phone cooler at the home screen, and do tweak panes appear in Settings after reopening it. Logs: [one command](../release/install.md#sending-logs-freezes-crashes).
-   The loader's *Log access (USB)* gives the boot log.
-4. Back to Android: flash the `z3s` Restore ZIP, then Format Data and an Android ROM.
+3. Unlock the phone and hold the Lock Screen to open the wallpaper gallery. Check a
+   compatible tweak pane after reopening Settings.
+4. In Settings → Cellular, check SIM, Network, Signal and VoLTE. Record only the status
+   labels. Keep phone numbers, SIM identifiers and raw modem logs private.
+5. For a battery comparison, use the same brightness, network and apps with the charger
+   disconnected. Record the charge level at the start and end of an equal period on the
+   Home Screen. Stop if the phone becomes hot.
+6. To return to Android, use the z3s Restore ZIP, then Format Data and install an Android
+   ROM. The Restore ZIP does not recover personal files.
 
 To turn a feature on, add its boot argument to `devices/exynos990/z3s/z3s.cmdline` and
 `TARGET_BOOTARGS` in `target.conf` (they must match; `ci/check.sh` tests that), then open a PR.

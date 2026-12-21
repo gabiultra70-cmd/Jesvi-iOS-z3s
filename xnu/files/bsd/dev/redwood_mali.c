@@ -926,6 +926,7 @@ static bool use_irq;
  * An empty queue still sleeps on the interrupt: idle is unchanged.
  */
 static uint32_t mali_spin_us = 2000;
+extern bool redwood_gpu_prefer_irq(void);
 static uint64_t stat_spun, stat_spin_hits;
 static int job_irq_event;
 static uint64_t stat_irqs;
@@ -1091,7 +1092,8 @@ scheduler(__unused void *parameter, __unused wait_result_t result)
 		lck_mtx_unlock(&mali_lock);
 		bool spun_done = false;
 
-		if (mali_spin_us != 0 && job_tail - job_head > 1) {
+		if (mali_spin_us != 0 && job_tail - job_head > 1 &&
+		    (!use_irq || !redwood_gpu_prefer_irq())) {
 			/* more jobs wait: look for this one's end without sleeping (see mali_spin_us) */
 			uint32_t bits = (1U << slot) | (1U << (16 + slot));
 			uint64_t until, now;
