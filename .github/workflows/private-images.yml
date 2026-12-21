@@ -5,6 +5,21 @@ run-name: >-
   · writes ${{ inputs.writes }}
 # Same build.sh release as local builds; public image output requires explicit opt-in.
 on:
+  workflow_call:
+    inputs:
+      s20: {type: boolean, default: false}
+      s20plus: {type: boolean, default: false}
+      s20ultra: {type: boolean, default: true}
+      runner: {type: string, default: hosted}
+      mode: {type: string, default: fresh}
+      writes: {type: string, required: true}
+      outputs: {type: string, default: 'twrp restore'}
+      version: {type: string, required: true}
+      data_gb: {type: string, default: all}
+      disable_mods: {type: string, default: ''}
+      keep_days: {type: string, default: '90'}
+      release_tag: {type: string, default: ''}
+      release_state: {type: string, default: draft}
   workflow_dispatch:
     inputs:
       s20:

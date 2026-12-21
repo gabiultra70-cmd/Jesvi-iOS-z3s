@@ -3136,7 +3136,10 @@ IOMobileFramebuffer::present(const uint8_t * swap)
 			redwood_fb_burst_at = now;
 		}
 		redwood_fb_swap_at = now;
-		if (last == 0 || now - last > gap || newBurst) {
+		/* In quiet mode a lone redraw has no frame floor. Wake the clock
+		 * thread on the second closely spaced frame. Touch and wake events
+		 * already notify it independently. */
+		if (redwood_fb_track_bursts ? newBurst : (last == 0 || now - last > gap)) {
 			thread_wakeup((event_t) &redwood_gov_wake);
 		}
 	}
