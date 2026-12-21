@@ -1,6 +1,6 @@
 # Galaxy S20 Ultra (SM-G988B, z3s)
 
-Status: **development; hardware qualification pending.**
+**Development build. Hardware qualification is pending.**
 
 ## What the build is
 
@@ -44,13 +44,24 @@ Off until confirmed on a z3s: **camera** (108 MP HM1 + periscope need their own 
   throttling, Low Power Mode or screen-off operation. Active rendering retains the normal
   2 ms spin budget.
 
+The z3s build omits the Metal driver's recurring performance reports and the associated
+locks for each draw, allocation and command submission. GPU completion handlers and error
+handling remain enabled. UIKit compatibility checks now run six times during startup,
+with additional checks when windows appear or an app becomes active.
+
 ## Heat and battery
 
 The z3s profile enables `dvfs_quiet=1`. The balanced limits now apply to sliding boost
 ceilings too. The frame boost floor expires after 120 ms. With no active boost the
 governor can step down after three quiet samples. `net_quiet=1` shortens the time Wi-Fi
 continues polling rapidly after a burst. The display stays at 60 Hz. These are changes to
-power management. Battery life, temperature and frame pacing still need measurements on a phone.
+power management. On v0.8 the user reported continued overheating and poor battery life.
+
+In v0.9 the governor distinguishes isolated redraws from animation by checking for a pair of
+swaps within 55 ms. Touch and display wake can still boost the first frame. The touch tail
+lasts 250 ms. After 20 light 50 ms samples, memory can drop from 2028 MHz to the existing
+1352 MHz level. Input, animation and sustained work restore bandwidth within the active
+profile's limits. Screen-off and thermal limits keep priority. Measure these changes on z3s.
 
 The fuel gauge now reports the [Samsung rated capacity](https://www.samsung.com/lb/business/smartphones/galaxy-s/galaxy-s20-ultra-sm-g988bzaumid/)
 of 4855 mAh. This changes reporting only. Charging and thermal protections remain enabled.
@@ -59,6 +70,9 @@ A source review found no evidence of a continuously running crypto miner. Establ
 the cause of the reported heat requires readings from the running phone.
 
 ## Cellular and Messages
+
+**Known issue on DIGI Romania.** The v0.8 device detected the SIM but had no signal.
+Calls and SMS failed. v0.9 leaves the radio implementation unchanged.
 
 Fresh z3s images compile the modem service, IMS client, Messages bridge and Cellular
 settings from source. The SIM's home network selects the profile. For DIGI Romania
@@ -69,7 +83,7 @@ readings. A network code by itself does not establish that calls work.
 
 The separate IMS connection can start without an IPv6 internet connection. IMS still
 requires its own IPv6 connection and carrier registration. IPv4-only data and PAP support
-remain unverified. Messages can receive texts from both the modem and IMS. Outgoing DIGI
+remain unverified. The code supports incoming messages from the modem and IMS. Outgoing DIGI
 texts require a network service centre learned from an incoming IMS text. Keep a working
 phone available for calls, including emergencies.
 
@@ -80,10 +94,15 @@ The loader waits for the Settings controller to load before scanning tweaks. Eac
 still needs a compatible preference bundle. After installing one, follow Sileo's respring
 prompt and fully close and reopen Settings.
 
-A fresh z3s install leaves the system's iOS 16 wallpaper assets in place and skips the
-custom photo preset. It restores the native Lock Screen long press and gallery services.
-The exact default artwork and the gallery's remote views need on-device verification.
-Previous port builds could show a black remote view.
+Open **Settings → Tweaks**. The page reads installed PreferenceLoader entries, applies
+their compatibility filters and uses libprefs to open them. It also shows battery
+temperature and thermal pressure when the page loads. Reopen it to refresh the readings.
+
+The v0.8 native Lock Screen switcher flickered and left a black screen on z3s. The
+new build blocks that scene. In **Settings → Tweaks → Wallpaper**, select **Choose Image
+from Files** to apply a still image to both screens. **Use System Wallpaper** removes the
+custom image. The original file stays in Files. This alternative has no live wallpaper
+editor. A fresh install keeps the existing system artwork.
 
 ## App Store
 
@@ -99,10 +118,9 @@ and the [newer sapd/store integration notes](https://github.com/oosexgang/hakios
 1. TWRP, unlocked bootloader, Android backed up (fresh install erases userdata).
 2. Flash the `z3s` ZIP. It refuses any phone that is not an SM-G988B, or whose boot, recovery or
    super partition differs.
-3. Unlock the phone and hold the Lock Screen to open the wallpaper gallery. Check a
-   compatible tweak pane after reopening Settings.
-4. In Settings → Cellular, check SIM, Network, Signal and VoLTE. Record only the status
-   labels. Keep phone numbers, SIM identifiers and raw modem logs private.
+3. In Settings → Tweaks, open an installed preference pane and check that its values persist.
+4. Try a still image and reset it. Confirm the Lock Screen no longer turns black on a
+   long press and that normal locking and unlocking work repeatedly.
 5. For a battery comparison, use the same brightness, network and apps with the charger
    disconnected. Record the charge level at the start and end of an equal period on the
    Home Screen. Stop if the phone becomes hot.

@@ -18,6 +18,13 @@ if [[ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk/usr/include" ]]; then
     ln -s sdks-git "$THEOS/sdks"
 fi
 [[ "$(git -C "$THEOS/sdks-git" rev-parse HEAD)" == "$rev" ]]
+# Exercise the parser on Foundation, separately from the arm64-only UI build.
+parser=$(mktemp "${TMPDIR:-/tmp}/z3s-parser.XXXXXX")
+xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation \
+    tools/tests/tweak_entry.m -o "$parser"
+chmod u+x "$parser"
+"$parser"
+rm -f "$parser"
 bash tools/cellular/build-z3s.sh
 for bin in redwood-ims RedwoodSMS.dylib RedwoodCellular.dylib libredwood-still.dylib; do
     xcrun lipo "userland/obj/z3s-cellular/$bin" -verify_arch arm64

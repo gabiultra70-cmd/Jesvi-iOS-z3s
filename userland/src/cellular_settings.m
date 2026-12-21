@@ -324,7 +324,7 @@ static NSArray *cellular_root_specifiers(id self, SEL command)
     if (insert == NSNotFound) {
         if (!items.count) return original;
         // A custom Settings layout may omit the network section.
-        [items addObject:rwGroup(nil,nil)];
+        // Attach to the last existing group so repeated reads do not add sections.
         [items addObject:rwTweaksRow()];
         store_specifiers(self,items);
         return items;

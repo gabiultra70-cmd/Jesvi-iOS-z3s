@@ -5,6 +5,7 @@
 #include <sys/sysctl.h>
 #include <dlfcn.h>
 #import "still_wallpaper.h"
+#import "tweak_entry.h"
 
 @interface PSListController (RWPreferenceEntries)
 - (NSArray *)specifiersFromEntry:(NSDictionary *)entry
@@ -87,12 +88,28 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
     return [NSString stringWithFormat:@"%.1f °C", value / 10.0];
 }
 
+- (NSString *)thermalPressure:(PSSpecifier *)row
+{
+    (void)row;
+    int value = -1;
+    size_t size = sizeof(value);
+    if (sysctlbyname("kern.redwood.thermal_pressure", &value, &size, NULL, 0) || size != sizeof(value))
+        return @"Unavailable";
+    switch (value) {
+        case 0: return @"Nominal";
+        case 20: return @"Elevated";
+        case 30: return @"High";
+        case 40: return @"Critical";
+        default: return @"Unavailable";
+    }
+}
 - (NSArray *)specifiers
 {
     if (self.cachedRows) return self.cachedRows;
     NSMutableArray *rows = [NSMutableArray arrayWithObjects:
         rwGroup(@"Device", @"Choose Wallpaper above to set a still image on the Lock Screen and Home Screen."),
-        value_row(@"Battery temperature", self, @selector(batteryTemperature:)), nil];
+        value_row(@"Battery temperature", self, @selector(batteryTemperature:)),
+        value_row(@"Thermal pressure", self, @selector(thermalPressure:)), nil];
     NSString *base = @"/var/jb/Library/PreferenceLoader/Preferences";
     NSError *readError = nil;
     NSArray *paths = [[NSFileManager.defaultManager subpathsOfDirectoryAtPath:base error:&readError]
@@ -111,7 +128,11 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
         if (!ready || ![relative.pathExtension.lowercaseString isEqual:@"plist"]) continue;
         @try {
             NSString *file = [base stringByAppendingPathComponent:relative];
-            NSDictionary *plist = [NSDictionary dictionaryWithContentsOfURL:[NSURL fileURLWithPath:file] error:NULL];
+            struct stat st;
+            if (lstat(file.fileSystemRepresentation,&st) || !S_ISREG(st.st_mode) ||
+                st.st_size > 1024*1024) { failed++; continue; }
+            NSDictionary *plist = rwEntryPlist([NSData dataWithContentsOfFile:file]);
+            if (!plist) { failed++; continue; }
             id raw = plist[@"entry"];
             if (!raw) continue;  // subdirectories also contain child pages and Info.plist
             if (![raw isKindOfClass:NSDictionary.class]) { failed++; continue; }
