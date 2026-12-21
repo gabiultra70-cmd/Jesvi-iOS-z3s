@@ -20,6 +20,6 @@ fi
 [[ "$(git -C "$THEOS/sdks-git" rev-parse HEAD)" == "$rev" ]]
 bash tools/cellular/build-z3s.sh
 for bin in redwood-ims RedwoodSMS.dylib RedwoodCellular.dylib; do
-    xcrun lipo -verify_arch arm64 "userland/obj/z3s-cellular/$bin"
+    xcrun lipo "userland/obj/z3s-cellular/$bin" -verify_arch arm64
     codesign --verify "userland/obj/z3s-cellular/$bin"
 done
