@@ -22,8 +22,7 @@
  *     "vibrant" views draw their content as it is: see plain_vibrancy().
  *   - A press of the side button that is long over is not taken for a long press (Siri) because
  *     SpringBoard was busy waking the display: see lock_long_press().
- *   - z3s delegates lock-screen wallpaper selection to SpringBoard. Older
- *     profiles suppress the switcher: see poster_switcher_allowed().
+ *   - Suppress the broken remote poster switcher. z3s has a still picker in Settings.
  *   - Darwin notifications as a remote control, for scripts (rwtouch notify NAME):
  *       com.redwood.unlock      what the lock screen does after "swipe up to open"
  *       com.redwood.layers      write down the layers SpringBoard has on the screen: see layers()
@@ -952,8 +951,7 @@ unlock(void)
  * renderer, so what is left is the black layer under it, until a swipe up takes the switcher
  * away. Why is not known: the display is not in secure mode, SpringBoard counts the user as
  * authenticated, the same nesting of hosted contexts works for the wallpaper itself.
- * Keep the workaround on older profiles. On z3s we leave the native policy
- * method intact so iOS evaluates the actual gesture and authentication state.
+ * Confirmed on z3s v0.8 too. Avoid opening this scene until it can render.
  * This is unrelated to the placeholder overlay in the app switcher below.
  */
 static BOOL
@@ -1716,10 +1714,11 @@ redwood_springboard_init(void)
 	plain_vibrancy();
 	original_lock_long_press = (void (*)(id, SEL, id))replace_method("SBLockHardwareButton", "longPress:", 0x1c4f6ab44UL,
 	    (IMP)lock_long_press);
-	poster_switcher = NULL;
-	if (access("/redwood/etc/native-poster-switcher", F_OK) != 0) {
-		poster_switcher = replace_method("SBMainDisplayPolicyAggregator", "_allowsCapabilityPosterSwitcherWithExplanation:",
-		    0x1c507e0fcUL, (IMP)poster_switcher_allowed);
+	poster_switcher = replace_method("SBMainDisplayPolicyAggregator", "_allowsCapabilityPosterSwitcherWithExplanation:",
+	    0x1c507e0fcUL, (IMP)poster_switcher_allowed);
+	if (access("/redwood/lib/libredwood-still.dylib", R_OK) == 0 &&
+	    !dlopen("/redwood/lib/libredwood-still.dylib", RTLD_NOW | RTLD_LOCAL)) {
+		say("redwood: still wallpaper unavailable: %s\n", dlerror());
 	}
 	original_switcher_wallpaper_overlay = (void (*)(id, SEL))replace_method("SBAppSwitcherPageView",
 	    "_createOrDestroyWallpaperOverlayView", 0x1c4af7860UL, (IMP)switcher_wallpaper_overlay);

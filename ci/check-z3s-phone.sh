@@ -19,7 +19,7 @@ if [[ ! -d "$THEOS/sdks/iPhoneOS16.5.sdk/usr/include" ]]; then
 fi
 [[ "$(git -C "$THEOS/sdks-git" rev-parse HEAD)" == "$rev" ]]
 bash tools/cellular/build-z3s.sh
-for bin in redwood-ims RedwoodSMS.dylib RedwoodCellular.dylib; do
+for bin in redwood-ims RedwoodSMS.dylib RedwoodCellular.dylib libredwood-still.dylib; do
     xcrun lipo "userland/obj/z3s-cellular/$bin" -verify_arch arm64
     codesign --verify "userland/obj/z3s-cellular/$bin"
 done
