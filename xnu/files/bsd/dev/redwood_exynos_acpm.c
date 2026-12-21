@@ -24,6 +24,7 @@
  *                dvfs_cl0 (A55, default 2002000), dvfs_cl1 (A76, 2504000), dvfs_cl2 (M5, 2730000),
  *                dvfs_g3d (GPU, 800000), dvfs_mif (memory, 2028000)
  *   dvfs_efficiency=1  cap CPU/GPU/memory clocks; runtime: kern.redwood.efficiency=0|1
+ *   dvfs_quiet=1  shorten boost tails on quiet displays and bound sliding ceilings to the profile
  *   dvfs_wait=S  seconds after boot before anything is asked (default 10)
  *   dvfs_hot=C   the first step of each domain's throttling, in degrees of its own zone (default:
  *                78 / 86 for M5, 82 / 90 for A55/A76/GPU, using each domain's own zone); a step is let go
@@ -830,7 +831,7 @@ static const struct {
 extern uint64_t redwood_touch_down_at, redwood_touch_last_at;
 extern uint32_t redwood_mali_slow_jobs;
 /*
- * dvfs_frame=1 (x1slte, 2026-11-06, B): while frames are coming (a swap on the display within FRAME_HOLD_MS), each
+ * dvfs_frame=1 (x1slte, 2026-11-06, B): while frames are coming (a swap on the display within gov_frame_hold_ms), each
  * cluster is held at least at its frame floor: the big cores at their tops. The window server's frame is CPU work in
  * the Metal library (12-34 ms a frame measured: PLANS/10-mali2metal.md), so its speed is the big cores' clock; the
  * touch floors (Samsung's input booster: A76 1404, M5 1066 MHz) assume Samsung's scheduler-driven clocks, which react
@@ -838,7 +839,20 @@ extern uint32_t redwood_mali_slow_jobs;
  * steps still cap. MiniIOMobileFramebuffer::present() sets redwood_fb_swap_at and wakes this thread when frames
  * start after a pause.
  */
-#define FRAME_HOLD_MS   300
+/* A short frame hold must still span the 100 ms wake threshold in present().
+ * A touch or wake has its own longer hold and continues to win. */
+static uint32_t gov_quiet;
+static uint32_t gov_frame_hold_ms = 300;
+
+/* Under pressure, prefer sleeping for the GPU interrupt over spinning on
+ * a hot CPU. The normal interactive path keeps its existing latency budget. */
+bool redwood_gpu_prefer_irq(void);
+bool
+redwood_gpu_prefer_irq(void)
+{
+	return gov_quiet && (!redwood_screen_on || (prof_lpm && redwood_lowpower) ||
+	    os_atomic_load(&thermal_pressure, relaxed) >= 20);
+}
 uint64_t redwood_fb_swap_at;
 /*
  * The wake boost (B, 2026-11-06): the frame floor held until redwood_boost_until -- set for 1 s by a power/volume key
@@ -888,7 +902,7 @@ gov_touch_floor(unsigned g)
 	if (gov_frame && redwood_fb_swap_at != 0 && g < sizeof(gov_frame_khz) / sizeof(gov_frame_khz[0])) {
 		uint64_t hold;
 
-		nanoseconds_to_absolutetime(FRAME_HOLD_MS * NSEC_PER_MSEC, &hold);
+		nanoseconds_to_absolutetime(gov_frame_hold_ms * NSEC_PER_MSEC, &hold);
 		if ((now - redwood_fb_swap_at < hold || now < redwood_boost_until) && gov_frame_khz[g] > khz) {
 			khz = gov_frame_khz[g];
 		}
@@ -1021,6 +1035,12 @@ perf_profile_apply(uint32_t p)
         static const struct dyn gr[3] = { { 572000, 377000, 68, 84 }, { 702000, 455000, 72, 88 }, { 800000, 572000, 76, 92 } };
         dyn_m5 = m5r[p];
         dyn_gpu = gr[p];
+        /* dyn_apply writes the live caps on every thermal sample. Bound its
+         * cool end too, or the first reading can undo the profile limits. */
+        if (gov_quiet) {
+            dyn_m5.hi = t[p].m5_max;
+            dyn_gpu.hi = t[p].gpu_max;
+        }
     }
     bigpark_up = p < 2 ? 90 : 80;
     bigpark_down = p < 2 ? 60 : 40;
@@ -1127,7 +1147,8 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 	uint32_t mode = 0, wait = 10, hot_at = 0, fb_hot = 82;
 	struct redwood_cooling_state cooling[4] = {0};
 	struct redwood_gpu_policy gpu_policy = {0};
-	int bl_step = 0;
+	int bl_step = 0, therm_fast = 0;
+	unsigned quiet_ticks[NGOV] = { 0 };
 	int hot = 0, level[NDOMAINS] = { 0 }, temp[4];
 	uint32_t govern = 1, govern_gpu = 1, gov_rung[NGOV], gov_low[NGOV], gov_sent[NGOV], gov_changes = 0, tick = 0;
 	uint32_t gov_boosts = 0, gov_touches = 0, gov_slow_seen = 0, gov_slow_raises = 0, gov_slow_last = 0;
@@ -1137,6 +1158,10 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 	(void)wr_unused;
 	PE_parse_boot_argn("dvfs", &mode, sizeof(mode));
 	PE_parse_boot_argn("dvfs_wait", &wait, sizeof(wait));
+	PE_parse_boot_argn("dvfs_quiet", &gov_quiet, sizeof(gov_quiet));
+	if (gov_quiet) {
+		gov_frame_hold_ms = 120;
+	}
 	PE_parse_boot_argn("dvfs_hot", &hot_at, sizeof(hot_at));
 	PE_parse_boot_argn("dvfs_gov", &govern, sizeof(govern));
 	PE_parse_boot_argn("fb_hot", &fb_hot, sizeof(fb_hot));
@@ -1287,7 +1312,8 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 		uint64_t tick_end;
 		/* screen off: a longer tick, `step` short ones long; tick kept a multiple of step so the 250 ms (5) and
 		 * 10 s (200) marks still fall on it */
-		bool long_tick = mode >= 2 && prof_sleep && !redwood_screen_on && gov_scroff_tick_ms > GOV_TICK_MS;
+		bool long_tick = mode >= 2 && prof_sleep && !redwood_screen_on &&
+		    !therm_fast && gov_scroff_tick_ms > GOV_TICK_MS;
 		unsigned step = long_tick ? gov_scroff_tick_ms / GOV_TICK_MS : 1;
 
 		if (step > 1) {
@@ -1337,6 +1363,7 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				}
 				gov_rung[g] = floor;
 				gov_low[g] = 0;
+				quiet_ticks[g] = 0;
 				cap = level[d] == 2 ? domains[d].safe : level[d] == 1 ? domains[d].mid : targets[d];
 				cap = profile_cap(d, cap, power_profile());
 				khz = gov[g].rung[floor];
@@ -1395,11 +1422,11 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 		if (gov_frame && redwood_fb_swap_at != 0) {
 			uint64_t hold;
 
-			nanoseconds_to_absolutetime(FRAME_HOLD_MS * NSEC_PER_MSEC, &hold);
+			nanoseconds_to_absolutetime(gov_frame_hold_ms * NSEC_PER_MSEC, &hold);
 			gov_frame_ticks += (mach_absolute_time() - redwood_fb_swap_at < hold) ? step : 0;
 		}
 		for (unsigned g = 0; govern && mode >= 2 && g < NGOV; g++) {
-			unsigned d = 0, top = GOV_RUNGS - 1, want;
+			unsigned d = 0, top = GOV_RUNGS - 1, want, floor;
 			int busy;
 			uint32_t cap, khz;
 
@@ -1415,7 +1442,17 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				continue;
 			}
 			busy = gov_busy(g);
+			floor = gov_touch_floor(g);
 			want = gov_rung[g];
+			/* Three consecutive lightly loaded samples after all boosts expire.
+			 * Count only valid samples. A busy GPU or CPU keeps its own rate. */
+			if (gov_quiet && redwood_screen_on && !floor && busy >= 0 && busy <= 10) {
+				if (quiet_ticks[g] < 3) {
+					quiet_ticks[g]++;
+				}
+			} else {
+				quiet_ticks[g] = 0;
+			}
 			/* Missing utilization must not skip a thermal/profile cap. Preserve
 			 * the requested rung and still apply ceilings below. */
 			if (busy >= (int)gov[g].jump) {
@@ -1423,7 +1460,7 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				gov_low[g] = 0;
 			} else if (busy >= 0) {
 				/* the lowest rung that would leave it at most `aim` % busy */
-				uint32_t current = efficiency_active(domains[d].domain) && gov_sent[g] ?
+				uint32_t current = (gov_quiet || efficiency_active(domains[d].domain)) && gov_sent[g] ?
 				    gov_sent[g] : gov[g].rung[gov_rung[g]];
 				uint64_t need = (uint64_t)current * (uint64_t)busy / gov[g].aim;
 				unsigned fit = 0;
@@ -1431,7 +1468,9 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				while (fit < top && gov[g].rung[fit] < need) {
 					fit++;
 				}
-				if (fit > gov_rung[g]) {
+				/* After a small redraw, avoid paying 300 ms per rung on the
+				 * way down. Still honor load, touch, wake and minimum floors. */
+				if (fit > gov_rung[g] || (quiet_ticks[g] >= 3 && fit < gov_rung[g])) {
 					want = fit;
 					gov_low[g] = 0;
 				} else if (fit < gov_rung[g] && ++gov_low[g] >= GOV_DOWN_TICKS) {
@@ -1439,8 +1478,8 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 					gov_low[g] = 0;
 				}
 			}
-			if (want < gov_touch_floor(g)) {
-				want = gov_touch_floor(g);
+			if (want < floor) {
+				want = floor;
 				gov_low[g] = 0;
 			}
 			if (want < gov_min_rung(g)) {
@@ -1465,9 +1504,9 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 		if (mode >= 2) {
 			bigpark_check(gov_last_busy[1], gov_last_busy[2]);
 		}
+		/* Once hot, keep the short tick even if the display sleeps. */
 		/* the temperatures and the thermal steps: every 250 ms (once a second was too slow for the M5 cores), and every
 		 * tick (50 ms) once a zone is at 80 C or more -- Samsung's IPA polls every 50 ms while hot (A, 2026-11-20) */
-		static int therm_fast;
 		if (!therm_fast && tick % (250 / GOV_TICK_MS) != 0) {
 			continue;
 		}

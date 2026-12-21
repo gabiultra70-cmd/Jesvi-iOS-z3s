@@ -159,7 +159,9 @@ bool redwood_usb_gadget_host(void);           /* redwood_dwc3.c: a computer has 
 #define CHG_WCIN_DTLS(d00)      (((d00) >> 3) & 3U)
 
 #define FG_RESISTOR             2               /* fuelgauge,fg_resistor */
-#define DESIGN_MAH              4500            /* battery,battery_full_capacity */
+/* Design capacity is reporting metadata. The gauge supplies the actual
+ * charge, learned full capacity and percentage independently. */
+static uint32_t design_mah = 4500;
 
 /* Linux's POWER_SUPPLY_STATUS_*, which struct redwood_battery_state speaks */
 #define PS_STATUS_CHARGING      1
@@ -682,7 +684,7 @@ poll_once(bool say)
 	b.status = charge_status(external, d01);
 	b.charge_uah = (int32_t)repcap * FG_RESISTOR / 2 * 1000;
 	b.full_uah = (int32_t)fullcap * FG_RESISTOR / 2 * 1000;
-	b.design_uah = DESIGN_MAH * 1000;
+	b.design_uah = (int32_t)design_mah * 1000;
 	b.cycles = 0;                           /* Samsung's driver zeroes the gauge's count: the real one is kept in its EFS */
 	b.usb_type = 0;                         /* unknown: the type is the MUIC's (0x25) to say */
 	if (external) {
@@ -722,7 +724,7 @@ poll_once(bool say)
 		    "%s%s, input %d mV %d mA; INT_OK %#x DTLS %#x %#x; charger %d.%d C, USB %d.%d C (ADC %u %u %u)\n",
 		    b.percent_hundredths / 100, b.percent_hundredths % 100, b.voltage_uv / 1000, b.current_ua / 1000,
 		    current_ua(cur) / 1000, temp_hundredths / 100, temp_hundredths % 100 < 0 ? -(temp_hundredths % 100) :
-		    temp_hundredths % 100, b.charge_uah / 1000, b.full_uah / 1000, DESIGN_MAH,
+		    temp_hundredths % 100, b.charge_uah / 1000, b.full_uah / 1000, (int)design_mah,
 		    designcap * FG_RESISTOR / 2, b.cycles, b.present ? "" : "NO BATTERY, ",
 		    status_name(b.status), b.usb_voltage_uv / 1000, b.usb_current_ua / 1000, int_ok, d00, d01,
 		    chg_c10_sysctl / 10, chg_c10_sysctl < 0 ? -(chg_c10_sysctl % 10) : chg_c10_sysctl % 10,
@@ -739,6 +741,12 @@ bms_thread(__unused void *parameter, __unused wait_result_t result)
 	uint32_t secs = 5, failures = 0;
 	uint64_t polls = 0;
 
+	uint32_t board_mah = 0;
+
+	if (PE_parse_boot_argn("bms_design_mah", &board_mah, sizeof(board_mah)) &&
+	    board_mah >= 3000 && board_mah <= 6000) {
+		design_mah = board_mah;
+	}
 	PE_parse_boot_argn("bms_secs", &secs, sizeof(secs));
 	PE_parse_boot_argn("bms_trace", &trace, sizeof(trace));
 	PE_parse_boot_argn("bms_wdt", &wdt_kick, sizeof(wdt_kick));
