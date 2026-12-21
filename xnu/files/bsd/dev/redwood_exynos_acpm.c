@@ -469,7 +469,7 @@ hottest(void)
  * a heavy frame's fragment jobs ran 17-23 ms at 156-260 MHz, and 572 is the lowest of Samsung's rungs that
  * would bring them near 8 ms by the clock alone (an estimate: the memory's speed may cap it).
  *
- * A GPU job longer than half a refresh (redwood_mali.c: redwood_mali_slow_jobs, which wakes this thread)
+ * A GPU job longer than 3 ms (redwood_mali.c calls redwood_gpu_slow_wake)
  * takes the GPU to its top rung at once; it comes down as from any other jump.
  */
 int redwood_gov_wake;                   /* the event a touch or a slow GPU job wakes the governor with */
@@ -830,7 +830,7 @@ static const struct {
 #define TOUCH_HEAD_MS   130
 #define TOUCH_TAIL_MS   500
 extern uint64_t redwood_touch_down_at, redwood_touch_last_at;
-extern uint32_t redwood_mali_slow_jobs;
+static uint32_t gov_slow_jobs, gov_slow_wakes;
 /*
  * dvfs_frame=1 (x1slte, 2026-11-06, B): while frames are coming (a swap on the display within gov_frame_hold_ms), each
  * cluster is held at least at its frame floor: the big cores at their tops. The window server's frame is CPU work in
@@ -846,14 +846,39 @@ static uint32_t gov_quiet;
 int redwood_fb_track_bursts;
 static uint32_t gov_frame_hold_ms = 300;
 
-/* Under pressure, prefer sleeping for the GPU interrupt over spinning on
- * a hot CPU. The normal interactive path keeps its existing latency budget. */
-bool redwood_gpu_prefer_irq(void);
-bool
-redwood_gpu_prefer_irq(void)
+static int gov_warm;
+static int gov_last_busy[8];            /* previous valid or unavailable utilization per cluster */
+static uint32_t perf_profile = 1;
+
+/* The Mali worker calls this only with a working completion interrupt. */
+uint32_t redwood_gpu_spin_budget_us(uint32_t requested);
+uint32_t
+redwood_gpu_spin_budget_us(uint32_t requested)
 {
-	return gov_quiet && (!redwood_screen_on || (prof_lpm && redwood_lowpower) ||
-	    os_atomic_load(&thermal_pressure, relaxed) >= 20);
+	if (!gov_quiet) return requested;
+	if (!redwood_screen_on || (prof_lpm && redwood_lowpower) ||
+	    os_atomic_load(&thermal_pressure, relaxed) >= 20 || os_atomic_load(&gov_warm, relaxed)) {
+		return 0;
+	}
+	return requested > 200 ? 200 : requested;
+}
+
+/* Single caller on the Mali scheduler thread. Count every slow job but
+ * allow at most one immediate clock wake per 16 ms in quiet mode. */
+void redwood_gpu_slow_wake(uint64_t now);
+void
+redwood_gpu_slow_wake(uint64_t now)
+{
+	static uint64_t last;
+	os_atomic_inc(&gov_slow_jobs, relaxed);
+	if (gov_quiet) {
+		uint64_t delta;
+		absolutetime_to_nanoseconds(now - last, &delta);
+		if (last && delta < 16 * NSEC_PER_MSEC) return;
+		last = now;
+	}
+	os_atomic_inc(&gov_slow_wakes, relaxed);
+	thread_wakeup((event_t)&redwood_gov_wake);
 }
 uint64_t redwood_fb_swap_at, redwood_fb_burst_at;
 /*
@@ -931,6 +956,17 @@ gov_touch_floor(unsigned g)
 	    gov_frame_khz[g] > khz && gov_frame_active(now, khz != 0)) {
 		khz = gov_frame_khz[g];
 	}
+	/* Keep the first touch and display wake at full speed. After that,
+	 * don't force a light animation or a held finger to the GPU ceiling. */
+	if (gov_quiet && perf_profile < 2 && khz && now >= redwood_boost_until &&
+	    (!redwood_touch_down_at || now - redwood_touch_down_at >= head)) {
+		if (gov[g].domain == D_G3D) {
+			uint32_t light = gov_frame_active(now, true) ? 377000 : 260000;
+			khz = rw_animation_floor(khz, light, gov_last_busy[g], 30);
+		} else if (gov[g].domain == D_CL1) {
+			khz = rw_animation_floor(khz, 1794000, gov_last_busy[g], 45);
+		}
+	}
 	while (khz != 0 && r + 1 < GOV_RUNGS && gov[g].rung[r + 1] != 0 && gov[g].rung[r] < khz) {
 		r++;
 	}
@@ -950,7 +986,6 @@ gov_min_rung(unsigned g)
 	return !gov_lowfloor && (gov[g].domain == D_CL1 || gov[g].domain == D_CL2) ? 1 : 0;
 }
 uint32_t redwood_wake_boost_ms = 1000;  /* kern.redwood.wake_boost_ms: the frame floor after a key press / display on */
-static int gov_last_busy[8];            /* each gov[] entry's last busy % (for the big-core parking) */
 SYSCTL_UINT(_kern_redwood, OID_AUTO, gov_lowfloor, CTLFLAG_RW | CTLFLAG_LOCKED, &gov_lowfloor, 0,
     "1: Samsung's idle floors (A76 845, M5 962 MHz); 0: the old 1066 / 1196");
 SYSCTL_UINT(_kern_redwood, OID_AUTO, wake_boost_ms, CTLFLAG_RW | CTLFLAG_LOCKED, &redwood_wake_boost_ms, 0,
@@ -962,7 +997,6 @@ SYSCTL_UINT(_kern_redwood, OID_AUTO, wake_boost_ms, CTLFLAG_RW | CTLFLAG_LOCKED,
  * profile keeps the 96 C big-core cutoff and Samsung's clock tables; a tunable changed by hand afterwards stays changed.
  */
 static int perf_therm_offset;           /* degrees added to every thermal step (cool -4, performance +4) */
-static uint32_t perf_profile = 1;
 static uint32_t gpu_max_khz = 572000; /* user: lower GPU bursts by default */
 static uint32_t m5_max_khz = 1586000; /* user: prioritize lower heat over M5 bursts */
 /*
@@ -1142,6 +1176,12 @@ profile_cap(unsigned d, uint32_t cap, int prof)
 {
 	uint32_t p = prof == PROF_OFF ? domains[d].safe : prof == PROF_LPM ? domains[d].mid : 0;
 
+	if (gov_quiet && perf_profile < 2 && os_atomic_load(&gov_warm, relaxed)) {
+		uint32_t warm_max = domains[d].domain == D_CL0 ? 1456000 :
+		    domains[d].domain == D_CL1 ? 2106000 : domains[d].domain == D_CL2 ? 1274000 : 0;
+		if (warm_max && (!p || warm_max < p)) p = warm_max;
+	}
+
     if (domains[d].domain == D_CL2 && m5_max_khz && (!p || m5_max_khz < p)) {
         p = m5_max_khz;
     }
@@ -1196,6 +1236,7 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 	struct redwood_gpu_policy gpu_policy = {0};
 	int bl_step = 0, therm_fast = 0;
 	unsigned quiet_ticks[NGOV] = { 0 }, idle_ticks = 0;
+	unsigned warm_streak = 0;
 	int hot = 0, level[NDOMAINS] = { 0 }, temp[4];
 	uint32_t govern = 1, govern_gpu = 1, gov_rung[NGOV], gov_low[NGOV], gov_sent[NGOV], gov_changes = 0, tick = 0;
 	uint32_t gov_boosts = 0, gov_wakes = 0, gov_slow_seen = 0, gov_slow_raises = 0, gov_slow_last = 0;
@@ -1387,7 +1428,8 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				break;
 			}
 			bool touch_active = gov_touch_active();
-			if (gov_quiet && mode >= 2 && redwood_screen_on && (long_tick || touch_active)) {
+			if (gov_quiet && mode >= 2 && redwood_screen_on &&
+			    (long_tick || touch_active || gov_frame_active(mach_absolute_time(), false))) {
 				if (idle_ticks >= RW_IDLE_TICKS || long_tick) gov_memory(0);
 				idle_ticks = 0;
 			}
@@ -1397,8 +1439,9 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			if (!long_tick && !redwood_screen_on && step == 1 && gov_scroff_tick_ms > GOV_TICK_MS) {
 				scroff_little_check();  /* the display went off: hand the work to the small cores now */
 			}
-			slow = redwood_mali_slow_jobs != gov_slow_seen;
-			gov_slow_seen = redwood_mali_slow_jobs;
+			uint32_t slow_wakes = os_atomic_load(&gov_slow_wakes, relaxed);
+			slow = slow_wakes != gov_slow_seen;
+			gov_slow_seen = slow_wakes;
 			gov_wakes += !slow;
 			for (unsigned g = 0; govern && mode >= 2 && g < NGOV; g++) {
 				unsigned d, floor = gov_touch_floor(g);
@@ -1435,7 +1478,8 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				for (unsigned g = 0; g < 3; g++) {
 					if (gov_last_busy[g] > peak) peak = gov_last_busy[g];
 				}
-				idle_ticks = rw_idle_next(idle_ticks, gov_touch_active(), peak, gov_last_busy[3]);
+				bool interactive = gov_touch_active() || gov_frame_active(mach_absolute_time(), false);
+				idle_ticks = rw_idle_next(idle_ticks, interactive, peak, gov_last_busy[3]);
 			} else {
 				idle_ticks = 0;
 			}
@@ -1512,9 +1556,12 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 				} else if (gov_quiet && fit == gov_rung[g]) {
 					/* A steady frame breaks the previous downshift streak. */
 					gov_low[g] = 0;
-				} else if (fit < gov_rung[g] && ++gov_low[g] >= GOV_DOWN_TICKS) {
-					want = gov_rung[g] - 1;
-					gov_low[g] = 0;
+				} else if (fit < gov_rung[g]) {
+					bool light = gov_quiet && perf_profile < 2 && busy < 30;
+					if (++gov_low[g] >= (light ? 3 : GOV_DOWN_TICKS)) {
+						want = light && gov_rung[g] - fit >= 2 ? gov_rung[g] - 2 : gov_rung[g] - 1;
+						gov_low[g] = 0;
+					}
 				}
 			}
 			if (want < floor) {
@@ -1565,6 +1612,15 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			}
 		}
 		thermal_pressure_sample(temp);
+		if (gov_quiet && mode >= 2) {
+			int was_warm = os_atomic_load(&gov_warm, relaxed);
+			int warm = rw_warm_next(was_warm, &warm_streak, temp);
+			if (warm != was_warm) {
+				os_atomic_store(&gov_warm, warm, relaxed);
+				dlog("power: warm=%d big %d mid %d little %d g3d %d",
+				    warm, temp[0], temp[1], temp[2], temp[3]);
+			}
+		}
 		if (mode >= 2) {
 			bigoff_check(temp[0]);          /* zones[0] = "big" */
 			if (dyncap) {
@@ -1673,17 +1729,18 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 		}
 		if (govern && mode >= 2) {
 			unsigned n = sampled_ticks;
+			uint32_t slow_jobs = os_atomic_load(&gov_slow_jobs, relaxed);
 			sampled_ticks = 0;
 
 			dlog("governor: 10 s: %u clock changes (%u immediate raises, %u non-slow wakes; the GPU "
-			    "raised to its top %u times by %u jobs over 8 ms); average cl0 %llu cl1 %llu cl2 %llu g3d %llu MHz; "
+			    "raised to its top %u times by %u jobs over 3 ms); average cl0 %llu cl1 %llu cl2 %llu g3d %llu MHz; "
 			    "frames held the floor %u %% of the time (dvfs_frame=%u)",
-			    gov_changes, gov_boosts, gov_wakes, gov_slow_raises, redwood_mali_slow_jobs - gov_slow_last,
+			    gov_changes, gov_boosts, gov_wakes, gov_slow_raises, slow_jobs - gov_slow_last,
 			    gov_khz_sum[0] / n / 1000, gov_khz_sum[1] / n / 1000, gov_khz_sum[2] / n / 1000, gov_khz_sum[3] / n / 1000,
 			    gov_frame_ticks * 100 / n, gov_frame);
 			gov_boosts = gov_wakes = gov_slow_raises = 0;
 			gov_frame_ticks = 0;
-			gov_slow_last = redwood_mali_slow_jobs;
+			gov_slow_last = slow_jobs;
 			gov_changes = 0;
 			for (unsigned g = 0; g < NGOV; g++) {
 				gov_khz_sum[g] = 0;

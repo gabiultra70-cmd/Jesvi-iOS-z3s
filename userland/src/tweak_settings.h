@@ -9,6 +9,7 @@
 #import "tweak_entry.h"
 
 @interface PSListController (RWPreferenceEntries)
+- (void)reloadSpecifier:(PSSpecifier *)specifier;
 - (NSArray *)specifiersFromEntry:(NSDictionary *)entry
     sourcePreferenceLoaderBundlePath:(NSString *)path title:(NSString *)title;
 @end
@@ -27,6 +28,7 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
 
 @interface RWTweaksController : PSListController <UIDocumentPickerDelegate>
 @property(nonatomic, strong) NSArray *cachedRows;
+@property(nonatomic, copy) NSArray<PSSpecifier *> *rwDeviceRows;
 @end
 
 @implementation RWTweaksController
@@ -117,11 +119,13 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
 - (NSArray *)specifiers
 {
     if (self.cachedRows) return self.cachedRows;
-    NSMutableArray *rows = [NSMutableArray arrayWithObjects:
-        rwGroup(@"Device", @"Choose Wallpaper above to set a still image on the Lock Screen and Home Screen."),
+    self.rwDeviceRows = @[
         value_row(@"Battery temperature", self, @selector(batteryTemperature:)),
         value_row(@"Data volume", self, @selector(dataVolumeSpace:)),
-        value_row(@"Thermal pressure", self, @selector(thermalPressure:)), nil];
+        value_row(@"Thermal pressure", self, @selector(thermalPressure:))];
+    NSMutableArray *rows = [NSMutableArray arrayWithObject:
+        rwGroup(@"Device", @"Choose Wallpaper above to set a still image on the Lock Screen and Home Screen.")];
+    [rows addObjectsFromArray:self.rwDeviceRows];
     NSString *base = @"/var/jb/Library/PreferenceLoader/Preferences";
     NSError *readError = nil;
     NSArray *paths = [[NSFileManager.defaultManager subpathsOfDirectoryAtPath:base error:&readError]
@@ -186,15 +190,22 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
         (unsigned long)failed, (unsigned long)filtered];
     [rows addObject:rwGroup(@"Installed tweaks", note)];
     [rows addObjectsFromArray:panes];
-    self.cachedRows = [rows copy];
+    // Keep the same specifiers alive while a child pane or an interactive
+    // back gesture can still refer to them. Preferences may edit this array.
+    self.cachedRows = rows;
     store_specifiers(self, self.cachedRows);
     return self.cachedRows;
 }
-- (void)viewWillAppear:(BOOL)animated
+- (void)viewDidAppear:(BOOL)animated
 {
-    [super viewWillAppear:animated];
-    self.cachedRows = nil;
-    [self reloadSpecifiers];
+    [super viewDidAppear:animated];
+    // Refresh only our device values after the transition. Reloading the
+    // whole list here would recreate every PreferenceLoader entry.
+    if (![self respondsToSelector:@selector(reloadSpecifier:)]) return;
+    for (PSSpecifier *row in self.rwDeviceRows) {
+        if ([self.cachedRows indexOfObjectIdenticalTo:row] != NSNotFound)
+            [self reloadSpecifier:row];
+    }
 }
 @end
 

@@ -4,6 +4,28 @@
 
 int main(void)
 {
+    unsigned streak = 0;
+    int zones[4] = {71, 55, 60, 72};
+    assert(!rw_warm_next(0, &streak, zones));
+    zones[3] = 60;
+    assert(!rw_warm_next(0, &streak, zones) && streak == 0);
+    zones[1] = 72;
+    assert(!rw_warm_next(0, &streak, zones));
+    assert(!rw_warm_next(0, &streak, zones));
+    assert(rw_warm_next(0, &streak, zones));
+    zones[1] = 64;
+    assert(rw_warm_next(1, &streak, zones) && streak == 0);
+    zones[0] = -1;
+    assert(rw_warm_next(1, &streak, zones));
+    zones[0] = 64;
+    assert(!rw_warm_next(1, &streak, zones));
+    assert(rw_animation_floor(572000, 377000, 29, 30) == 377000);
+    assert(rw_animation_floor(572000, 377000, 30, 30) == 572000);
+    assert(rw_animation_floor(572000, 377000, -1, 30) == 572000);
+    assert(rw_animation_floor(260000, 377000, 0, 30) == 260000);
+    assert(rw_animation_floor(2106000, 1794000, 44, 45) == 1794000);
+    assert(rw_animation_floor(2106000, 1794000, 45, 45) == 2106000);
+
     assert(!rw_frame_active(100,0,20));
     assert(!rw_frame_active(90,91,20));
     assert(rw_frame_active(91,91,20));

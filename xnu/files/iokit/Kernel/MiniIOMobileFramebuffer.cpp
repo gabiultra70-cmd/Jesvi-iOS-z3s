@@ -720,6 +720,7 @@ public:
 	uint32_t        fScanAsked;             /* its address */
 	uint64_t        fScanStart;
 	uint32_t        fStatScan, fStatScanCpu, fStatScanNotTaken;
+	uint32_t        fScanSamplesLogged;
 	uint64_t        fStatScanWait;
 	char            fScalerWhy[200];
 	void scalerSetup(void);
@@ -1715,11 +1716,15 @@ IOMobileFramebuffer::scalerWait(void)
 	irq = dpuRead(fDma5, IDMA_IRQ_REG);
 	dppIrq = dpuRead(fDpp5, DPP_IRQ_REG);
 	cfg = dpuRead(fDpp5, DPP_CFG_ERR_STATE_REG);
-	inUse = dpuRead(fDma5, IDMA_BASE_Y8_REG + IDMA_SHADOW);
-	pathInUse = dpuRead(fDecon, DECON_SHADOW_REGS + DECON_DATA_PATH_1);
-	if (fStatScan <= 3 || !taken || (irq & IDMA_IRQ_ERRORS) || (dppIrq & DPP_IRQ_CONFIG_ERROR) || (cfg & 0x1f)) {
+	/* fStatScan resets every five seconds. In quiet mode sample only at
+	 * startup, and keep checking errors on every frame. */
+	bool sample = redwood_fb_track_bursts ? fScanSamplesLogged < 3 : fStatScan <= 3;
+	if (sample || !taken || (irq & IDMA_IRQ_ERRORS) || (dppIrq & DPP_IRQ_CONFIG_ERROR) || (cfg & 0x1f)) {
 		uint64_t since;
 
+		if (fScanSamplesLogged < 3) fScanSamplesLogged++;
+		inUse = dpuRead(fDma5, IDMA_BASE_Y8_REG + IDMA_SHADOW);
+		pathInUse = dpuRead(fDecon, DECON_SHADOW_REGS + DECON_DATA_PATH_1);
 		absolutetime_to_nanoseconds(mach_absolute_time() - fScanStart, &since);
 		fbSay("fb_scaler: frame %u %s after %llu us: IDMA irq %#x, base in use %#x (asked %#x); DPP irq %#x, config errors %#x; "
 		    "channels in use %#x; DECON global %#x\n", fStatScan, taken ? "taken" : "NOT taken", since / 1000, irq, inUse,

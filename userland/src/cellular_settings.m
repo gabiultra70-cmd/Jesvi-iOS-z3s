@@ -303,12 +303,13 @@ static NSArray *cellular_root_specifiers(id self, SEL command)
     dispatch_once(&entered, ^{ diagnostic("root-specifiers-entered"); });
     NSArray *original = root_specifiers(self, command);
     if (![original isKindOfClass:NSArray.class]) return original;
-    NSMutableArray *items = [original mutableCopy];
-    // A previous call may already have stored our row in the root list.
+    // A child controller can still be using the selected specifier. Do not
+    // replace the root's backing array or either link on a repeated read.
     for (PSSpecifier *s in original) {
         if ([s respondsToSelector:@selector(propertyForKey:)] &&
-            [[s propertyForKey:@"id"] isEqual:RWTweaksID]) [items removeObjectIdenticalTo:s];
+            [[s propertyForKey:@"id"] isEqual:RWTweaksID]) return original;
     }
+    NSMutableArray *items = [original mutableCopy];
     NSUInteger insert = NSNotFound;
     for (NSUInteger i = 0; i < items.count; i++) {
         id item = items[i];

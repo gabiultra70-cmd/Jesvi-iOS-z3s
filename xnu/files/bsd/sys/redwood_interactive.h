@@ -4,14 +4,38 @@
 
 #define RW_IDLE_TICKS 20u
 
-/* Give sustained activity the full memory bandwidth again immediately.
- * Require one second of low work to enter, use a wider band to stay there. */
+/* Use existing TMU samples. A missing reading cannot clear a warm latch.
+ * The regular over-temperature controls are independent of this hint. */
+static inline int
+rw_warm_next(int warm, unsigned *streak, const int temperatures[4])
+{
+    int hot = 0, cool = 1;
+    for (unsigned i = 0; i < 4; i++) {
+        if (temperatures[i] >= 72) hot = 1;
+        if (temperatures[i] < 0 || temperatures[i] > 64) cool = 0;
+    }
+    if (warm || !hot) {
+        *streak = 0;
+        return warm && !cool;
+    }
+    return ++*streak >= 3;
+}
+
+/* Only lower minimum requests. Utilization can still ask for a faster rung. */
+static inline uint32_t
+rw_animation_floor(uint32_t requested, uint32_t light, int busy, int threshold)
+{
+    return busy >= 0 && busy < threshold && requested > light ? light : requested;
+}
+
 static inline int
 rw_frame_active(uint64_t now, uint64_t frame, uint64_t hold)
 {
     return frame != 0 && now >= frame && now - frame < hold;
 }
 
+/* Give sustained activity the full memory bandwidth again immediately.
+ * Require one second of low work to enter, use a wider band to stay there. */
 static inline unsigned
 rw_idle_next(unsigned ticks, int interactive, int peak_cpu, int gpu)
 {

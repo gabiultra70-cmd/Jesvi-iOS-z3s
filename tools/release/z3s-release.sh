@@ -39,13 +39,14 @@ Restore prepares the Android partition layout. It does not install Android or re
 
 ## Changes
 
-- Quiet mode skips unnecessary clock wakeups for isolated redraws and shortens the boost after animation stops.
-- The kernel counts storage units confirmed by the native UFS driver. Settings → Tweaks shows free and total space on the mounted data volume.
-- Open Settings → Tweaks for compatible preference panes, battery temperature and the still wallpaper picker.
+- The CPU spends less time polling queued Mali jobs. Under sustained heat it waits for GPU interrupts instead.
+- Light animations can use lower clocks after the initial touch boost. A new warm state limits CPU bursts until the chip cools.
+- The display driver skips repeated diagnostic reads on normal frames and still checks every frame for errors.
+- Settings keeps tweak entries alive while opening and leaving preference panes. Restart Settings to refresh the list after installing a tweak.
 
 ## Known issues
 
-Hardware qualification is pending. Calls and SMS failed on DIGI Romania on the earlier build. This release has no radio fix. Battery life, heat, the iPhone Storage display, tweak panes and wallpaper behavior still need device confirmation.
+Calls and SMS remain unreliable. The previous build detected a SIM but had no signal, and this release has no radio fix. Do not rely on this ROM for emergency calls. Heat, battery drain, frame pacing and Settings crashes need on-device verification. Use Settings → Tweaks for the data volume size and still wallpaper picker.
 
 ## Download
 
