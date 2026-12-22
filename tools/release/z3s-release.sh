@@ -39,14 +39,13 @@ Restore prepares the Android partition layout. It does not install Android or re
 
 ## Changes
 
-- The Wi-Fi scan worker sleeps between radio checks. While disconnected with the screen off, it can reuse matching passive results for up to 30 seconds. Named scans still run live.
-- The governor reduces CPU boosts at 40°C battery temperature. At 42°C it also limits GPU and memory clocks. These limits ease as the battery cools.
-- The z3s image leaves out the launch entry for the repeatedly crashing wallpaper gallery service. The still wallpaper picker remains in Settings → Tweaks.
-- Tweaks shows device readings captured when the page opens. Settings skips Cask3 table animations to reduce the risk of crashes during navigation. Other apps can still use Cask3.
+- With the screen on, sending a packet wakes the Wi-Fi driver to check for replies sooner. The screen-off polling intervals are unchanged.
+- The radio driver reapplies power settings after reconnecting and checks the mode reported by the firmware. Failed changes get up to two retries.
+- Host tests cover missed wakeups, repeated sends, failed firmware commands and reconnects.
 
 ## Known issues
 
-Calls and SMS had no service in earlier testing. This release has no cellular fix. Do not rely on this ROM for emergency calls. System sleep remains limited. Battery life, heat, Wi-Fi reconnection, Settings stability and frame pacing need device verification. The lock-screen wallpaper gallery remains disabled.
+Browser timeouts were reported on the previous build. The effect of these Wi-Fi changes on page loads has not been verified on hardware. Calls and SMS had no service in earlier testing. This release has no cellular fix. Do not rely on this ROM for emergency calls. System sleep remains limited. Battery life, heat, Wi-Fi reconnection, Settings stability and frame pacing need device verification. The lock-screen wallpaper gallery remains disabled.
 
 ## Download
 
