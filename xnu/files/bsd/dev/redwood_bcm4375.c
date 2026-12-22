@@ -33,6 +33,7 @@
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
+#include <os/atomic_private.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
 #include <sys/errno.h>
@@ -2366,29 +2367,49 @@ static int iovar_int(const char *name, int32_t value);
  * pm2_sleep_ret ms of quiet (200, Android's). wifi_pm=0|1|2 fixes one instead.
  */
 extern int redwood_battery_external(void);
-static int32_t pm_fixed = -1, pm_now = -1;
+static int32_t pm_fixed = -1;
 /*
  * (A, 2026-11-15) Screen off on the battery: PM_MAX (1) and listening to every 3rd DTIM beacon (bcn_li_dtim 3), what
  * Samsung's DHD does in suspend; back to PM_FAST and every beacon the moment the display comes on (redwood_dvfs_display
  * wakes the thread below). A charger/cable keeps PM 0. wifi_scroff=0: as before.
  */
 static uint32_t wifi_scroff = 1;
-static int32_t dtim_now = -1;
+static unsigned association;
 
 static void
-power_save_follow(void)
+power_save_follow(unsigned joined, int display_on)
 {
+	static unsigned previous_join, attempts;
+	static int32_t pm_now = -1, dtim_now = -1, target_pm = -1, target_dtim = -1;
 	int ext = redwood_battery_external();
-	int off = wifi_scroff && !redwood_display_is_on && ext != 1 && pm_fixed < 0;
+	int off = wifi_scroff && !display_on && ext != 1 && pm_fixed < 0;
 	int32_t want = pm_fixed >= 0 ? pm_fixed : ext == 1 ? 0 : off ? 1 : 2, got = -1;
 	int32_t dtim = off ? 3 : 0;
 
-	if (dtim != dtim_now && (dtim_now >= 0 || dtim != 0)) {
+	/* Firmware can retain the old association's suspend settings. A failed
+	 * write leaves the state unknown, even when switching back to 0.
+	 * Retry only on the next two signal ticks, never in a tight loop. */
+	if (previous_join != joined) {
+		previous_join = joined;
+		pm_now = dtim_now = -1;
+		attempts = 0;
+	}
+	if (target_pm != want || target_dtim != dtim) {
+		target_pm = want;
+		target_dtim = dtim;
+		attempts = 0;
+	}
+	if ((pm_now == want && dtim_now == dtim) || attempts >= 3) {
+		return;
+	}
+	attempts++;
+	if (dtim != dtim_now) {
 		if (iovar_int("bcn_li_dtim", dtim) == 0) {
 			blog("power save: beacons: every %s DTIM (%s)", dtim ? "3rd" : "", dtim ? "screen off" : "screen on");
 			dtim_now = dtim;
 		} else {
-			dtim_now = 0;   /* (not taken: not asked again until it changes) */
+			dtim_now = -1;
+			blog("power save: DTIM %d failed (attempt %u)", dtim, attempts);
 		}
 	}
 	if (want == pm_now) {
@@ -2397,31 +2418,41 @@ power_save_follow(void)
 	if (want == 2) {
 		(void)iovar_int("pm2_sleep_ret", 200);
 	}
-	if (ioctl(WLC_SET_PM, &want, sizeof(want), sizeof(want)) == 0) {
-		(void)ioctl(WLC_GET_PM, &got, sizeof(got), sizeof(got));
-		blog("power save: PM %d (%s), reads %d", want, pm_fixed >= 0 ? "wifi_pm=" : ext == 1 ? "on a charger" :
-		    off ? "on the battery, screen off" : "on the battery", got);
-		pm_now = want;
+	/* ioctl can copy a response into its input buffer. */
+	int32_t request = want;
+	pm_now = -1;
+	if (ioctl(WLC_SET_PM, &request, sizeof(request), sizeof(request)) == 0 &&
+	    ioctl(WLC_GET_PM, &got, sizeof(got), sizeof(got)) == 0 && got == want) {
+		pm_now = got;
 	}
+	blog("power save: PM %d (%s), reads %d, confirmed %d", want, pm_fixed >= 0 ? "wifi_pm=" : ext == 1 ? "on a charger" :
+	    off ? "on the battery, screen off" : "on the battery", got, pm_now == want);
 }
 
 static void
 signal_thread(__unused void *p, __unused wait_result_t w)
 {
 	uint32_t said = 0;
+	unsigned joined = 0;
+	int display_on = redwood_display_is_on;
 
 	PE_parse_boot_argn("wifi_pm", &pm_fixed, sizeof(pm_fixed));
 	PE_parse_boot_argn("wifi_scroff", &wifi_scroff, sizeof(wifi_scroff));
 	for (;;) {
 		/* every 3 s, or at once when the display goes on or off */
 		assert_wait_timeout((event_t)&redwood_display_is_on, THREAD_UNINT, 3000, NSEC_PER_MSEC);
-		thread_block(THREAD_CONTINUE_NULL);
+		if (display_on != redwood_display_is_on || joined != os_atomic_load(&association, acquire)) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+		} else {
+			thread_block(THREAD_CONTINUE_NULL);
+		}
+		display_on = redwood_display_is_on;
+		joined = os_atomic_load(&association, acquire);
 		if (sta_state.phase == REDWOOD_STA_JOINED) {
-			power_save_follow();
+			power_save_follow(joined, display_on);
 		}
 		if (sta_state.phase != REDWOOD_STA_JOINED) {
 			wifi_rssi_now = 0;
-			pm_now = dtim_now = -1;         /* a new association starts from the firmware's defaults */
 			continue;
 		}
 		if (!redwood_display_is_on) {
@@ -2975,6 +3006,8 @@ sta_join(const struct redwood_sta_join *what)
 	}
 	joined_bss_from_firmware();
 	state_set(REDWOOD_STA_JOINED, &join_bss, 0);
+	os_atomic_inc(&association, release);
+	thread_wakeup((event_t)&redwood_display_is_on);
 	blog("W6 PASS: joined (%d dBm, %u MHz): en0's link is up", join_bss.rssi, join_bss.frequency);
 	{
 		static bool signal_started;
