@@ -3,6 +3,17 @@
 #define REDWOOD_TWEAK_FILTER_H
 
 #include <stdbool.h>
+#include <string.h>
+
+/* Isolate the table animation hook from Settings only. Cask3's preference
+ * pane is discovered separately by PreferenceLoader and remains available. */
+static inline bool
+rw_settings_animation(const char *executable, const char *bundle, const char *file)
+{
+	return ((executable && !strcmp(executable, "Preferences")) ||
+	    (bundle && !strcmp(bundle, "com.apple.Preferences"))) &&
+	    !strcmp(file, "Cask3.plist");
+}
 
 /* Match Substrate filter semantics: omitted Mode means All; Mode = Any means OR. */
 static inline bool

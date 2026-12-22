@@ -20,6 +20,9 @@ cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/bsd/sys tools/tests/gpu_poli
 "$test_dir/gpu-policy"
 cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/bsd/sys tools/tests/interactive.c -o "$test_dir/interactive"
 "$test_dir/interactive"
+python3 tools/power/test_efficiency.py
+cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/bsd/sys tools/tests/passive_scan.c -o "$test_dir/passive-scan"
+"$test_dir/passive-scan"
 cc -std=c11 -Wall -Wextra -Werror tools/tests/tweak_filter.c -o "$test_dir/tweak-filter"
 "$test_dir/tweak-filter"
 cc -std=c11 -Wall -Wextra -Werror tools/cellular/tests/modem_poll_test.c -o "$test_dir/modem-poll"

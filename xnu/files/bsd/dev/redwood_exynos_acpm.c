@@ -847,6 +847,22 @@ int redwood_fb_track_bursts;
 static uint32_t gov_frame_hold_ms = 300;
 
 static int gov_warm;
+static int gov_battery_stage;
+
+/* MAX77705's worker already samples the thermistor. Publish the hint here
+ * and leave rate changes to the clock thread on its next tick. */
+void redwood_dvfs_battery(int c10);
+void
+redwood_dvfs_battery(int c10)
+{
+	if (!gov_quiet) return;
+	int previous = os_atomic_load(&gov_battery_stage, relaxed);
+	int stage = rw_battery_stage(previous, c10);
+	if (stage != previous) {
+		os_atomic_store(&gov_battery_stage, stage, relaxed);
+		dlog("power: battery stage %d at %d tenths C", stage, c10);
+	}
+}
 static int gov_last_busy[8];            /* previous valid or unavailable utilization per cluster */
 static uint32_t perf_profile = 1;
 
@@ -857,7 +873,8 @@ redwood_gpu_spin_budget_us(uint32_t requested)
 {
 	if (!gov_quiet) return requested;
 	if (!redwood_screen_on || (prof_lpm && redwood_lowpower) ||
-	    os_atomic_load(&thermal_pressure, relaxed) >= 20 || os_atomic_load(&gov_warm, relaxed)) {
+	    os_atomic_load(&thermal_pressure, relaxed) >= 20 || os_atomic_load(&gov_warm, relaxed) ||
+	    os_atomic_load(&gov_battery_stage, relaxed)) {
 		return 0;
 	}
 	return requested > 200 ? 200 : requested;
@@ -1194,6 +1211,22 @@ profile_cap(unsigned d, uint32_t cap, int prof)
 
 	if (domains[d].domain == D_MIF) {
 		p = prof == PROF_OFF ? 421000 : prof == PROF_LPM ? 1352000 : 0;
+	}
+	if (gov_quiet) {
+		int stage = os_atomic_load(&gov_battery_stage, relaxed);
+		uint32_t limit = 0;
+		/* Preserve GPU headroom at the first step. At the second step
+		 * use the existing cool profile's M5 and GPU ceilings. */
+		if (stage) {
+			switch (domains[d].domain) {
+			case D_CL0: limit = 1456000; break;
+			case D_CL1: limit = stage == 2 ? 1794000 : 2106000; break;
+			case D_CL2: limit = 1274000; break;
+			case D_G3D: limit = stage == 2 ? 455000 : 572000; break;
+			case D_MIF: limit = stage == 2 ? 1352000 : 0; break;
+			}
+		}
+		if (limit && (!p || limit < p)) p = limit;
 	}
 	if (efficiency_active(domains[d].domain)) {
 		uint32_t e = efficiency_cap(domains[d].domain);

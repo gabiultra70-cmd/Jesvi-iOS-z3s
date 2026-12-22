@@ -17,6 +17,11 @@ check(const char *name, bool got, bool want)
 int
 main(void)
 {
+	check("Settings skips the Cask3 hook", rw_settings_animation("Preferences", NULL, "Cask3.plist"), true);
+	check("Settings bundle only", rw_settings_animation(NULL, "com.apple.Preferences", "Cask3.plist"), true);
+	check("other apps keep Cask3", rw_settings_animation("SpringBoard", NULL, "Cask3.plist"), false);
+	check("keep PreferenceLoader", rw_settings_animation("Preferences", NULL, "PreferenceLoader.plist"), false);
+	check("keep Tweaks", rw_settings_animation("Preferences", NULL, "RedwoodCellular.plist"), false);
 	check("no filter matches everywhere",
 	    rw_tweak_filter_matches(false, false, false, false, false, false, false), true);
 	check("single matching bundle",

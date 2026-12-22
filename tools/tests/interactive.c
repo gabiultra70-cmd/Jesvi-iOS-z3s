@@ -4,6 +4,17 @@
 
 int main(void)
 {
+    assert(rw_battery_stage(0, -999) == 0);
+    assert(rw_battery_stage(0, 399) == 0);
+    assert(rw_battery_stage(0, 400) == 1);
+    assert(rw_battery_stage(1, 381) == 1);
+    assert(rw_battery_stage(1, 380) == 0);
+    assert(rw_battery_stage(1, 420) == 2);
+    assert(rw_battery_stage(0, 428) == 2);
+    assert(rw_battery_stage(2, -999) == 2);
+    assert(rw_battery_stage(2, 401) == 2);
+    assert(rw_battery_stage(2, 400) == 1);
+    assert(rw_battery_stage(2, 370) == 0);
     unsigned streak = 0;
     int zones[4] = {71, 55, 60, 72};
     assert(!rw_warm_next(0, &streak, zones));

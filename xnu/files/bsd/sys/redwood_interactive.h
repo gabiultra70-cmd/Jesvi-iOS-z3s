@@ -4,6 +4,17 @@
 
 #define RW_IDLE_TICKS 20u
 
+/* Battery thermistor in tenths of a degree. Missing readings keep the
+ * previous state. This is a clock policy only, independent of charging. */
+static inline int
+rw_battery_stage(int previous, int c10)
+{
+    if (c10 == -999) return previous;
+    if (c10 >= 420 || (previous == 2 && c10 > 400)) return 2;
+    if (c10 >= 400 || (previous && c10 > 380)) return 1;
+    return 0;
+}
+
 /* Use existing TMU samples. A missing reading cannot clear a warm latch.
  * The regular over-temperature controls are independent of this hint. */
 static inline int

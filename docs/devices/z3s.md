@@ -51,6 +51,21 @@ with additional checks when windows appear or an app becomes active.
 
 ## Heat and battery
 
+In v1.0.1 the battery thermistor also informs the clock governor. At 40°C the
+CPU boost limits tighten and the GPU worker uses interrupts. At 42°C the GPU
+and memory ceilings drop to 455 and 1352 MHz. The second stage clears at 40°C,
+the first at 38°C. Existing lower ceilings take priority. Charging is unchanged.
+
+The Wi-Fi scan worker sleeps between checks. With the display off and Wi-Fi
+disconnected, successful passive scans of the same channels and dwell time can
+reuse a nonempty result for up to 30 seconds. Setting the existing
+`kern.redwood.wifi_scan_gap` to zero disables reuse. Named and active channel
+scans still use the radio. This does not enable full system suspend.
+
+The stock gallery helper repeatedly crashed on this model. Its launch entry is
+omitted. Use Settings → Tweaks for still images. Reopen the page for fresh
+device readings. Cask3 animations are skipped in Settings only.
+
 The z3s profile enables `dvfs_quiet=1`. The balanced limits now apply to sliding boost
 ceilings too. With no active boost the
 governor can step down after three quiet samples. `net_quiet=1` shortens the time Wi-Fi

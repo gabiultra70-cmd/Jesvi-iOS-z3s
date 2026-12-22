@@ -293,6 +293,9 @@ static int ioctl_status;
 static uint32_t ioctl_resp_len, ioctl_resp_id;
 static uint32_t rx_frames, events_seen, tx_frames, tx_dropped;
 static volatile bool escan_done;
+static uint32_t quiet_scans;
+extern volatile int redwood_display_is_on;
+extern uint32_t redwood_wifi_scan_gap;
 static int escan_status;
 static bool scan_v2;
 static struct redwood_sta_bss *found;   /* what the last escan heard (FOUND_MOST of them) */
@@ -1109,6 +1112,7 @@ event(const uint8_t *frame, uint32_t len)
 		} else if (status != E_STATUS_PARTIAL) {
 			escan_status = (int)status;
 			escan_done = true;
+			if (quiet_scans) thread_wakeup((event_t)(uintptr_t)&escan_done);
 		}
 		return;
 	}
@@ -2032,13 +2036,77 @@ setup(void)
  */
 static int escan_once(const struct redwood_sta_scan *what);
 
+/* wifid rotates several small passive channel sets while disconnected.
+ * The scan lock serializes access. Never retain a partial result. */
+#define RW_SCAN_SETS 6
+#define RW_SCAN_RESULTS 16
+struct rw_scan_set {
+	struct redwood_sta_scan request;
+	uint64_t at;
+	unsigned count;
+	struct redwood_sta_bss results[RW_SCAN_RESULTS];
+};
+static struct rw_scan_set *scan_sets;
+static unsigned scan_hits;
+
+static void
+invalidate_scans(void)
+{
+	if (!scan_sets) return;
+	lck_mtx_lock(&scan_lock);
+	for (unsigned i = 0; i < RW_SCAN_SETS; i++) scan_sets[i].at = 0;
+	lck_mtx_unlock(&scan_lock);
+}
+
 static int
 escan_run(const struct redwood_sta_scan *what)
 {
 	int err;
+	struct rw_scan_set *slot = NULL;
 
 	lck_mtx_lock(&scan_lock);
+	if (scan_sets && what && what->passive && !what->ssid_length &&
+	    what->frequency_count && what->frequency_count <= 64 && redwood_wifi_scan_gap &&
+	    !redwood_display_is_on && sta_state.phase == REDWOOD_STA_SCANNING && !ap_on) {
+		uint64_t now = mach_absolute_time();
+		uint32_t gap = redwood_wifi_scan_gap > 30 ? 30 : redwood_wifi_scan_gap;
+		for (unsigned i = 0; i < RW_SCAN_SETS; i++) {
+			struct rw_scan_set *s = &scan_sets[i];
+			if (!slot || s->at < slot->at) slot = s;
+			if (!s->at || !rw_same_passive_scan(what, &s->request)) continue;
+			uint64_t ns;
+			absolutetime_to_nanoseconds(now - s->at, &ns);
+			if (ns >= (uint64_t)gap * NSEC_PER_SEC) {
+				slot = s;
+				break;
+			}
+			/* Keep the driver's join candidate and the published list in sync. */
+			lck_mtx_lock(&ring_lock);
+			nfound = s->count;
+			memcpy(found, s->results, nfound * sizeof(*found));
+			for (unsigned j = 0; j < nfound; j++) {
+				uint64_t age = found[j].age_ms + ns / NSEC_PER_MSEC;
+				found[j].age_ms = age > UINT32_MAX ? UINT32_MAX : (uint32_t)age;
+			}
+			lck_mtx_unlock(&ring_lock);
+			if (++scan_hits % 32 == 1) blog("passive scan cache: %u hits", scan_hits);
+			lck_mtx_unlock(&scan_lock);
+			return 0;
+		}
+	} else if (scan_sets) {
+		for (unsigned i = 0; i < RW_SCAN_SETS; i++) scan_sets[i].at = 0;
+	}
 	err = escan_once(what);
+	if (slot && !err && !redwood_display_is_on) {
+		lck_mtx_lock(&ring_lock);
+		if (nfound && nfound <= RW_SCAN_RESULTS) {
+			slot->request = *what;
+			slot->count = nfound;
+			memcpy(slot->results, found, nfound * sizeof(*found));
+			slot->at = mach_absolute_time();
+		}
+		lck_mtx_unlock(&ring_lock);
+	}
 	lck_mtx_unlock(&scan_lock);
 	return err;
 }
@@ -2128,7 +2196,16 @@ escan_once(const struct redwood_sta_scan *what)
 	clock_interval_to_deadline(20000, NSEC_PER_MSEC, &deadline);
 	while (!escan_done && mach_absolute_time() < deadline) {
 		if (bcm_poll() == 0) {
-			delay(2000);
+			if (!quiet_scans) {
+				delay(2000);
+				continue;
+			}
+			/* The ring has no hardware IRQ. Sleep between checks, and
+			 * recheck after arming in case en0 just saw completion. */
+			assert_wait_timeout((event_t)(uintptr_t)&escan_done, THREAD_UNINT,
+			    redwood_display_is_on ? 2 : 10, NSEC_PER_MSEC);
+			if (escan_done) clear_wait(current_thread(), THREAD_AWAKENED);
+			else thread_block(THREAD_CONTINUE_NULL);
 		}
 	}
 	if (!escan_done) {
@@ -2295,7 +2372,6 @@ static int32_t pm_fixed = -1, pm_now = -1;
  * Samsung's DHD does in suspend; back to PM_FAST and every beacon the moment the display comes on (redwood_dvfs_display
  * wakes the thread below). A charger/cable keeps PM 0. wifi_scroff=0: as before.
  */
-extern volatile int redwood_display_is_on;      /* redwood_exynos_acpm.c */
 static uint32_t wifi_scroff = 1;
 static int32_t dtim_now = -1;
 
@@ -2548,6 +2624,7 @@ sta_power(bool on)
 	uint32_t one = 1;
 	int err;
 
+	invalidate_scans();
 	if (ap_on) {
 		return EBUSY;          /* the chip is an access point (Personal Hotspot) */
 	}
@@ -2619,6 +2696,7 @@ sta_join(const struct redwood_sta_join *what)
 	bool sae = false, host_sup = false;
 	uint64_t deadline;
 
+	invalidate_scans();
 	if (ap_on) {
 		return EBUSY;          /* the chip is an access point (Personal Hotspot) */
 	}
@@ -3178,6 +3256,10 @@ redwood_bcm4375_run(const struct redwood_bcm_bus *b)
 	pool_used = 0;
 	blog("W4: the BCM4375's firmware (pool %#llx, %zu KB mapped)", b->pool_phys, b->pool_mapped >> 10);
 	found = kalloc_data(FOUND_MOST * sizeof(*found), Z_WAITOK | Z_ZERO);
+	PE_parse_boot_argn("net_quiet", &quiet_scans, sizeof(quiet_scans));
+	if (quiet_scans) {
+		scan_sets = kalloc_data(RW_SCAN_SETS * sizeof(*scan_sets), Z_WAITOK | Z_ZERO);
+	}
 	if (found == NULL || !bars() || !chip() || !firmware()) {
 		return;
 	}

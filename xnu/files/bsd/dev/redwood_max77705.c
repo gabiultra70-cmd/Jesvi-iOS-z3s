@@ -123,6 +123,7 @@ SYSCTL_INT(_kern_redwood, OID_AUTO, chg_temp, CTLFLAG_RD | CTLFLAG_LOCKED, &chg_
 SYSCTL_INT(_kern_redwood, OID_AUTO, usb_temp, CTLFLAG_RD | CTLFLAG_LOCKED, &usb_c10_sysctl, 0, "USB port thermistor, 0.1 C");
 
 void redwood_usb_gadget_vbus(bool present);
+extern void redwood_dvfs_battery(int c10);
 bool redwood_usb_gadget_host(void);           /* redwood_dwc3.c: a computer has configured the USB link */    /* redwood_dwc3.c: the cable, for the USB link's restarts */
 
 #define BANK_GPP1               0x20U           /* PERIC0 */
@@ -658,6 +659,7 @@ poll_once(bool say)
 		temp_hundredths = batt_deci * 10;
 	}
 	batt_c10_sysctl = batt_deci == INT32_MIN ? -999 : batt_deci;
+	redwood_dvfs_battery(batt_c10_sysctl);
 	chg_c10_sysctl = chg_deci == INT32_MIN ? -999 : chg_deci;
 	usb_c10_sysctl = usb_deci == INT32_MIN ? -999 : usb_deci;
 

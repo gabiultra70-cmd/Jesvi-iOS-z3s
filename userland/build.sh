@@ -85,7 +85,7 @@ CC="xnu-clang -arch arm64 -Os -static -nostdlib -ffreestanding -fno-stack-protec
 LD="-Wl,-e,_start -Wl,-pagezero_size,0x100000000"
 DYN="xnu-clang -arch arm64 -isysroot ${THEOS:-$HOME/theos}/sdks/iPhoneOS16.5.sdk -O1"
 if [ "${JESVI_TARGET:-}" = z3s ]; then
-	DYN="$DYN -DRW_METAL_PERF=0"
+	DYN="$DYN -DRW_METAL_PERF=0 -DRW_Z3S_SETTINGS=1"
 fi
 IOS=${IOS_INPUT_DIR:-../sysimage}
 CACHE=$IOS/20F66__iPhone10,3_6

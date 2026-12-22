@@ -242,8 +242,8 @@ DENY = ('watchdog', 'CommCenter', 'wifi', 'WiFi', 'bluetooth', 'BTServer', 'Blue
 # duetexpertd is let through again (B, 2026-11-14): it fills the wallpaper gallery ("Add New Wallpaper",
 # com.apple.proactive.FaceSuggestions.xpc; without it PosterBoard aborts on a nil gallery). It starts on demand
 # and sits idle; coreduetd, which asked for it without end, stays denied. The development phone
-# had a separate libredwood-duet.dylib for an ATXEnableMobileAssetDataVault trap. A clean z3s
-# image has no such library. Keep launches on demand and cap retries if the service exits early.
+# had a separate libredwood-duet.dylib. On z3s the remote gallery is disabled
+# and the stock service repeatedly traps on IPC requests even with KeepAlive off.
 
 # ALLOW="word ..." in the environment lets jobs through that DENY would stop: for trying one out
 DENY = tuple(word for word in DENY if word not in os.environ.get('ALLOW', '').split())
@@ -313,9 +313,15 @@ def present(program):
 
 angels = f'{src_root}/System/Library/LaunchAngels'
 os.makedirs(dest, exist_ok=True)
+z3s = os.environ.get('JESVI_TARGET') == 'z3s'
+gallery = 'com.apple.duetexpertd'
 for label in labels:
+    if z3s and label == gallery:
+        continue
     with open(f'{src}/{label}.plist', 'rb') as f:
         job = plistlib.load(f)
+    if z3s and job.get('Label') == gallery:
+        continue
     job['StandardErrorPath'] = '/dev/console'
     # ... and the standard output with it, which launchd otherwise sends to /dev/null. That
     # default cost two nights of reading: the Metal driver says every one of its refusals with
@@ -349,54 +355,22 @@ for label in labels:
     print(f'  job {label}: {program}{missing}')
 
 
-def gallery_job():
-    """Recover the stock job when 20F66 only lists it in the launchd cache."""
-    cache = f'{src_root}/System/Library/xpc/launchd.plist'
-    if not os.path.isfile(cache):
-        return None
-    try:
-        with open(cache, 'rb') as f:
-            data = plistlib.load(f)
-    except (OSError, plistlib.InvalidFileException, ValueError) as exc:
-        print(f'  wallpaper gallery: could not read stock launchd cache ({exc})', file=sys.stderr)
-        return None
-    daemons = data.get('LaunchDaemons', {}) if isinstance(data, dict) else {}
-    if isinstance(daemons, dict):
-        for job in daemons.values():
-            if isinstance(job, dict) and job.get('Label') == 'com.apple.duetexpertd':
-                return job
-    return None
-
-
 if rest:
     count = 0
     rest_jobs = [(src, name) for name in sorted(os.listdir(src))]
     if os.path.isdir(angels):
         rest_jobs += [(angels, name) for name in sorted(os.listdir(angels))]
-    z3s = os.environ.get('JESVI_TARGET') == 'z3s'
-    gallery = 'com.apple.duetexpertd.plist'
-    if z3s and not any(name == gallery for _, name in rest_jobs):
-        rest_jobs.append((None, gallery))
     for directory, name in rest_jobs:
         label = name[:-len('.plist')]
         if not name.endswith('.plist') or label in labels or any(word in label for word in DENY):
             continue
-        if directory is None:
-            job = gallery_job()
-            if job is None:
-                print('  wallpaper gallery: no stock duetexpertd job in the extraction', file=sys.stderr)
-                continue
-        else:
-            with open(f'{directory}/{name}', 'rb') as f:
-                job = plistlib.load(f)
+        with open(f'{directory}/{name}', 'rb') as f:
+            job = plistlib.load(f)
+        if z3s and (label == gallery or job.get('Label') == gallery):
+            continue
         program = job.get('Program') or (job.get('ProgramArguments') or [''])[0]
         if not job.get('MachServices') or not program or not present(program):
-            if z3s and name == gallery:
-                print('  wallpaper gallery: duetexpertd service or program missing', file=sys.stderr)
             continue
-        if z3s and name == gallery:
-            job['ThrottleInterval'] = max(30, job.get('ThrottleInterval', 0))
-            print(f'  wallpaper gallery: {program} on demand')
         sd_userfs = label == 'com.apple.filesystems.userfsd' and os.environ.get('SD_USERFS') == 'x1slte'
         for key in ('RunAtLoad', 'KeepAlive', 'StartInterval', 'StartCalendarInterval', 'WatchPaths',
                     'QueueDirectories', 'StartOnMount', 'LaunchEvents'):

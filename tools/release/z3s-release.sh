@@ -39,14 +39,14 @@ Restore prepares the Android partition layout. It does not install Android or re
 
 ## Changes
 
-- The CPU spends less time polling queued Mali jobs. Under sustained heat it waits for GPU interrupts instead.
-- Light animations can use lower clocks after the initial touch boost. A new warm state limits CPU bursts until the chip cools.
-- The display driver skips repeated diagnostic reads on normal frames and still checks every frame for errors.
-- Settings keeps tweak entries alive while opening and leaving preference panes. Restart Settings to refresh the list after installing a tweak.
+- The Wi-Fi scan worker sleeps between radio checks. While disconnected with the screen off, it can reuse matching passive results for up to 30 seconds. Named scans still run live.
+- The governor reduces CPU boosts at 40°C battery temperature. At 42°C it also limits GPU and memory clocks. These limits ease as the battery cools.
+- The z3s image leaves out the launch entry for the repeatedly crashing wallpaper gallery service. The still wallpaper picker remains in Settings → Tweaks.
+- Tweaks shows device readings captured when the page opens. Settings skips Cask3 table animations to reduce the risk of crashes during navigation. Other apps can still use Cask3.
 
 ## Known issues
 
-Calls and SMS remain unreliable. The previous build detected a SIM but had no signal, and this release has no radio fix. Do not rely on this ROM for emergency calls. Heat, battery drain, frame pacing and Settings crashes need on-device verification. Use Settings → Tweaks for the data volume size and still wallpaper picker.
+Calls and SMS had no service in earlier testing. This release has no cellular fix. Do not rely on this ROM for emergency calls. System sleep remains limited. Battery life, heat, Wi-Fi reconnection, Settings stability and frame pacing need device verification. The lock-screen wallpaper gallery remains disabled.
 
 ## Download
 

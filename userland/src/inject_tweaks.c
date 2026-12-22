@@ -240,6 +240,12 @@ load_the_tweaks(void)
 			if (!wanted_here(plist, name, who)) {
 				continue;
 			}
+#if defined(RW_Z3S_SETTINGS)
+			if (rw_settings_animation(name, who, entry->d_name)) {
+				say("redwood: Settings: leaving Cask3 table animations out of this process\n");
+				continue;
+			}
+#endif
 			tried++;
 			if (dlopen(dylib, RTLD_NOW | RTLD_GLOBAL) != NULL) {
 				opened++;

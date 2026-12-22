@@ -9,7 +9,6 @@
 #import "tweak_entry.h"
 
 @interface PSListController (RWPreferenceEntries)
-- (void)reloadSpecifier:(PSSpecifier *)specifier;
 - (NSArray *)specifiersFromEntry:(NSDictionary *)entry
     sourcePreferenceLoaderBundlePath:(NSString *)path title:(NSString *)title;
 @end
@@ -28,7 +27,6 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
 
 @interface RWTweaksController : PSListController <UIDocumentPickerDelegate>
 @property(nonatomic, strong) NSArray *cachedRows;
-@property(nonatomic, copy) NSArray<PSSpecifier *> *rwDeviceRows;
 @end
 
 @implementation RWTweaksController
@@ -81,9 +79,8 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
     });
 }
 
-- (NSString *)dataVolumeSpace:(PSSpecifier *)row
+- (NSString *)dataVolumeSpace
 {
-    (void)row;
     struct statfs fs;
     if (statfs("/private/var", &fs) != 0 || strcmp(fs.f_mntonname, "/private/var") != 0 ||
         !fs.f_bsize || !fs.f_blocks || fs.f_bavail > fs.f_blocks) return @"Unavailable";
@@ -91,9 +88,8 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
     return [NSString stringWithFormat:@"%.1f of %.1f GB free", fs.f_bavail * gb, fs.f_blocks * gb];
 }
 
-- (NSString *)batteryTemperature:(PSSpecifier *)row
+- (NSString *)batteryTemperature
 {
-    (void)row;
     int value = 0;
     size_t size = sizeof(value);
     if (sysctlbyname("kern.redwood.batt_temp", &value, &size, NULL, 0) || size != sizeof(value) ||
@@ -101,9 +97,8 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
     return [NSString stringWithFormat:@"%.1f °C", value / 10.0];
 }
 
-- (NSString *)thermalPressure:(PSSpecifier *)row
+- (NSString *)thermalPressure
 {
-    (void)row;
     int value = -1;
     size_t size = sizeof(value);
     if (sysctlbyname("kern.redwood.thermal_pressure", &value, &size, NULL, 0) || size != sizeof(value))
@@ -119,13 +114,13 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
 - (NSArray *)specifiers
 {
     if (self.cachedRows) return self.cachedRows;
-    self.rwDeviceRows = @[
-        value_row(@"Battery temperature", self, @selector(batteryTemperature:)),
-        value_row(@"Data volume", self, @selector(dataVolumeSpace:)),
-        value_row(@"Thermal pressure", self, @selector(thermalPressure:))];
+    // Take a snapshot once. No callback from a disappearing cell should
+    // need the pane controller after the user swipes back.
+    NSString *device = [NSString stringWithFormat:
+        @"Battery temperature  %@\nData volume  %@\nThermal pressure  %@\n\nChoose Wallpaper above to set a still image.",
+        [self batteryTemperature], [self dataVolumeSpace], [self thermalPressure]];
     NSMutableArray *rows = [NSMutableArray arrayWithObject:
-        rwGroup(@"Device", @"Choose Wallpaper above to set a still image on the Lock Screen and Home Screen.")];
-    [rows addObjectsFromArray:self.rwDeviceRows];
+        rwGroup(@"Device", device)];
     NSString *base = @"/var/jb/Library/PreferenceLoader/Preferences";
     NSError *readError = nil;
     NSArray *paths = [[NSFileManager.defaultManager subpathsOfDirectoryAtPath:base error:&readError]
@@ -195,17 +190,6 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
     self.cachedRows = rows;
     store_specifiers(self, self.cachedRows);
     return self.cachedRows;
-}
-- (void)viewDidAppear:(BOOL)animated
-{
-    [super viewDidAppear:animated];
-    // Refresh only our device values after the transition. Reloading the
-    // whole list here would recreate every PreferenceLoader entry.
-    if (![self respondsToSelector:@selector(reloadSpecifier:)]) return;
-    for (PSSpecifier *row in self.rwDeviceRows) {
-        if ([self.cachedRows indexOfObjectIdenticalTo:row] != NSNotFound)
-            [self reloadSpecifier:row];
-    }
 }
 @end
 
