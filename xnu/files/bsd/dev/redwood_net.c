@@ -51,9 +51,9 @@ static uint32_t net_quiet;
 extern volatile int redwood_display_is_on;
 
 static void
-net_poll_kick(void)
+net_poll_kick(bool joined)
 {
-	if (net_quiet && net_link->wireless && redwood_display_is_on &&
+	if (net_quiet && net_link->wireless && (joined || redwood_display_is_on) &&
 	    os_atomic_xchg(&net_poll_state, NET_POLL_SENT, acq_rel) == NET_POLL_WAITING) {
 		thread_wakeup((event_t)&net_poll_state);
 	}
@@ -169,7 +169,7 @@ net_output(ifnet_t ifp, mbuf_t packet)
 		lck_mtx_unlock(&net_tx_lock);
 	}
 	if (sent) {
-		net_poll_kick();
+		net_poll_kick(false);
 		net_count.sent++;
 		net_count.sent_bytes += length;
 		ifnet_stat_increment_out(ifp, 1, (uint32_t)length, 0);
@@ -301,6 +301,7 @@ redwood_net_link_state(bool up)
 		return;
 	}
 	net_link_up = up;
+	if (up) net_poll_kick(true);
 	printf("net: the link (%s) is %s\n", net_link->name, up ? "up" : "down");
 	net_link_event(net_ifp, up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF);
 }
@@ -336,7 +337,11 @@ net_thread(__unused void *parameter, __unused wait_result_t result)
 		 * net_scroff_poll=0: as before. */
 		uint32_t ms;
 		if (!redwood_display_is_on && net_scroff_poll) {
-			ms = quiet < 25 ? 2 : quiet < 75 ? 10 : 100;
+			/* The station thread polls during scans and association.
+			 * Back off only while disconnected, wake on link-up even
+			 * with the panel off so DHCP is never left waiting. */
+			ms = quiet < 25 ? 2 : quiet < 75 ? 10 :
+			    net_quiet && net_link->wireless && !net_link_up ? 500 : 100;
 		} else if (net_quiet) {
 			ms = quiet < 50 ? 2 : quiet < 150 ? 10 : 25;
 		} else {

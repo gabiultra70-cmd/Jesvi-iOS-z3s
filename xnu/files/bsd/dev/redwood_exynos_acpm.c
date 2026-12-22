@@ -898,6 +898,25 @@ redwood_gpu_slow_wake(uint64_t now)
 	thread_wakeup((event_t)&redwood_gov_wake);
 }
 uint64_t redwood_fb_swap_at, redwood_fb_burst_at;
+static uint64_t gpu_wait_at;
+static uint32_t gpu_wait_count;
+
+/* A queue of small jobs can hold up the compositor without any one of
+ * them crossing the slow-job threshold. Keep the next frames at the
+ * middle rung. Only wake once at the beginning of a run of waits. */
+void redwood_gpu_frame_wait(uint64_t now);
+void
+redwood_gpu_frame_wait(uint64_t now)
+{
+	if (!gov_quiet || !redwood_screen_on) return;
+	uint64_t hold;
+	nanoseconds_to_absolutetime(100 * NSEC_PER_MSEC, &hold);
+	uint64_t last = os_atomic_xchg(&gpu_wait_at, now, relaxed);
+	os_atomic_inc(&gpu_wait_count, relaxed);
+	if (!rw_frame_active(now, last, hold) && rw_frame_active(now, redwood_fb_burst_at, hold)) {
+		thread_wakeup((event_t)&redwood_gov_wake);
+	}
+}
 /*
  * The wake boost (B, 2026-11-06): the frame floor held until redwood_boost_until -- set for 1 s by a power/volume key
  * press (redwood_exynos_keys.c) and by the display coming on (MiniIOMobileFramebuffer::displayPower), so the lock
@@ -965,6 +984,7 @@ gov_touch_floor(unsigned g)
 	uint32_t khz;
 	unsigned r = 0;
 
+	if (gov_quiet && !redwood_screen_on) return 0;
 	nanoseconds_to_absolutetime(TOUCH_HEAD_MS * NSEC_PER_MSEC, &head);
 	nanoseconds_to_absolutetime((gov_quiet ? 250 : TOUCH_TAIL_MS) * NSEC_PER_MSEC, &tail);
 	khz = redwood_touch_down_at != 0 && now - redwood_touch_down_at < head ? gov[g].touch_head :
@@ -977,11 +997,20 @@ gov_touch_floor(unsigned g)
 	 * don't force a light animation or a held finger to the GPU ceiling. */
 	if (gov_quiet && perf_profile < 2 && khz && now >= redwood_boost_until &&
 	    (!redwood_touch_down_at || now - redwood_touch_down_at >= head)) {
+		bool cooling = os_atomic_load(&gov_warm, relaxed) || os_atomic_load(&gov_battery_stage, relaxed);
 		if (gov[g].domain == D_G3D) {
-			uint32_t light = gov_frame_active(now, true) ? 377000 : 260000;
+			uint64_t hold;
+			nanoseconds_to_absolutetime(100 * NSEC_PER_MSEC, &hold);
+			bool waited = rw_frame_active(now, os_atomic_load(&gpu_wait_at, relaxed), hold);
+			uint32_t light = rw_light_gpu_floor(gov_frame_active(now, khz != 0), waited);
 			khz = rw_animation_floor(khz, light, gov_last_busy[g], 30);
+		} else if (cooling && gov[g].domain == D_CL0) {
+			khz = rw_animation_floor(khz, 1248000, gov_last_busy[g], 25);
 		} else if (gov[g].domain == D_CL1) {
 			khz = rw_animation_floor(khz, 1794000, gov_last_busy[g], 45);
+			if (cooling) khz = rw_animation_floor(khz, 1404000, gov_last_busy[g], 25);
+		} else if (cooling && gov[g].domain == D_CL2) {
+			khz = rw_animation_floor(khz, 962000, gov_last_busy[g], 15);
 		}
 	}
 	while (khz != 0 && r + 1 < GOV_RUNGS && gov[g].rung[r + 1] != 0 && gov[g].rung[r] < khz) {
@@ -1457,6 +1486,13 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			bool slow;
 
 			assert_wait_deadline((event_t)&redwood_gov_wake, THREAD_UNINT, tick_end);
+			/* A display wake during the previous tick's work can precede
+			 * the wait. Do not stay at sleep clocks for another 500 ms. */
+			if (long_tick && redwood_screen_on) {
+				clear_wait(current_thread(), THREAD_AWAKENED);
+				idle_ticks = 0;
+				break;
+			}
 			if (thread_block(THREAD_CONTINUE_NULL) != THREAD_AWAKENED) {
 				break;
 			}
@@ -1568,14 +1604,20 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			}
 			/* Missing utilization must not skip a thermal/profile cap. Preserve
 			 * the requested rung and still apply ceilings below. */
-			if (busy >= (int)gov[g].jump) {
+			/* With both classes of serial GPU work accounted for, leave
+			 * half a tick for bursts without pinning ordinary scrolling
+			 * to the top rung. CPU thresholds remain per cluster. */
+			bool serial_gpu = gov_quiet && perf_profile < 2 && gov[g].domain == D_G3D;
+			unsigned aim = serial_gpu ? 50 : gov[g].aim;
+			unsigned jump = serial_gpu ? 75 : gov[g].jump;
+			if (busy >= (int)jump) {
 				want = top;
 				gov_low[g] = 0;
 			} else if (busy >= 0) {
 				/* the lowest rung that would leave it at most `aim` % busy */
 				uint32_t current = (gov_quiet || efficiency_active(domains[d].domain)) && gov_sent[g] ?
 				    gov_sent[g] : gov[g].rung[gov_rung[g]];
-				uint64_t need = (uint64_t)current * (uint64_t)busy / gov[g].aim;
+				uint64_t need = (uint64_t)current * (uint64_t)busy / aim;
 				unsigned fit = 0;
 
 				while (fit < top && gov[g].rung[fit] < need) {
@@ -1771,6 +1813,10 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			    gov_changes, gov_boosts, gov_wakes, gov_slow_raises, slow_jobs - gov_slow_last,
 			    gov_khz_sum[0] / n / 1000, gov_khz_sum[1] / n / 1000, gov_khz_sum[2] / n / 1000, gov_khz_sum[3] / n / 1000,
 			    gov_frame_ticks * 100 / n, gov_frame);
+			if (gov_quiet) {
+				uint32_t waits = os_atomic_xchg(&gpu_wait_count, 0, relaxed);
+				if (waits) dlog("frames: %u GPU waits over 4 ms in this interval", waits);
+			}
 			gov_boosts = gov_wakes = gov_slow_raises = 0;
 			gov_frame_ticks = 0;
 			gov_slow_last = slow_jobs;

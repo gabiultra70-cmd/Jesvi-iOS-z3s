@@ -76,6 +76,7 @@ SYSCTL_UINT(_kern, OID_AUTO, redwood_fb_shown_sid, CTLFLAG_RD | CTLFLAG_LOCKED, 
 extern "C" void redwood_tl(const char * format, ...) __printflike(1, 2);
 extern "C" int redwood_fb_track_bursts;
 extern "C" uint64_t redwood_fb_burst_at;
+extern "C" void redwood_gpu_frame_wait(uint64_t now);
 extern "C" uint64_t redwood_fb_swap_at;        /* the clock governor's frame floor (redwood_exynos_acpm.c, dvfs_frame=) */
 extern "C" int redwood_gov_wake;
 extern "C" void redwood_gov_boost(uint32_t ms);
@@ -3323,8 +3324,12 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			    swapWord(swap, SWAP_ID), swapWord(swap, SWAP_SURFACE(layer)), SWAP_GPU_MS);
 		}
 	}
-	fStatWaiting += mach_absolute_time() - began;
-	began = ready = mach_absolute_time();
+	ready = mach_absolute_time();
+	fStatWaiting += ready - began;
+	if (redwood_fb_track_bursts && micros(ready - began) >= 4000) {
+		redwood_gpu_frame_wait(ready);
+	}
+	began = ready;
 	if (gOnTheBeat) {
 		uint64_t period, aim, next;
 

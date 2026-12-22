@@ -4,6 +4,30 @@
 
 #define RW_IDLE_TICKS 20u
 
+/* The Mali scheduler has one running job. Fragment and tiler time
+ * cannot overlap. Completions can straddle the sampling boundary. */
+static inline int
+rw_serial_gpu_pct(uint64_t busy, uint64_t wall)
+{
+    if (!wall) return -1;
+    return busy >= wall ? 100 : (int)(busy * 100 / wall);
+}
+
+/* A GPU fence can take much of a refresh even with many short jobs.
+ * Cover the next few frames of the same animation, never extend the
+ * animation itself. The regular thermal and profile ceilings still win. */
+static inline uint32_t
+rw_light_gpu_floor(int animating, int waited)
+{
+    return !animating ? 260000u : waited ? 455000u : 377000u;
+}
+
+static inline uint32_t
+rw_touch_fallback_us(uint32_t normal, int quiet, int screen_on, int proven_irq)
+{
+    return quiet && !screen_on && proven_irq && normal == 50000 ? 250000 : normal;
+}
+
 /* Battery thermistor in tenths of a degree. Missing readings keep the
  * previous state. This is a clock policy only, independent of charging. */
 static inline int

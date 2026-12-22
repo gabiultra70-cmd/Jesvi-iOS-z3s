@@ -39,13 +39,14 @@ Restore prepares the Android partition layout. It does not install Android or re
 
 ## Changes
 
-- With the screen on, sending a packet wakes the Wi-Fi driver to check for replies sooner. The screen-off polling intervals are unchanged.
-- The radio driver reapplies power settings after reconnecting and checks the mode reported by the firmware. Failed changes get up to two retries.
-- Host tests cover missed wakeups, repeated sends, failed firmware commands and reconnects.
+- Mali load now includes both kinds of graphics work that the driver runs in sequence. During animations, a GPU wait of at least 4 ms can briefly lift the minimum GPU clock for the following frames.
+- When warm, lightly loaded CPU clusters can drop to lower clocks after the initial touch boost. Existing battery and thermal limits still apply.
+- While the screen is off, the touch driver checks less often after interrupts have proved reliable. Disconnected Wi-Fi backs off and wakes on link-up. The USB multiplexer sleeps until reconnection.
+- The governor rechecks the display before sleeping to avoid a missed wake during unlock. The kernel log counts long GPU waits for comparison.
 
 ## Known issues
 
-Browser timeouts were reported on the previous build. The effect of these Wi-Fi changes on page loads has not been verified on hardware. Calls and SMS had no service in earlier testing. This release has no cellular fix. Do not rely on this ROM for emergency calls. System sleep remains limited. Battery life, heat, Wi-Fi reconnection, Settings stability and frame pacing need device verification. The lock-screen wallpaper gallery remains disabled.
+Hardware testing is pending. The previous build still had high standby drain, heat and late frames. Full system sleep is blocked. Calls and SMS had no service in earlier testing. Do not rely on this ROM for emergency calls. Browser timeouts and Settings crashes remain under investigation. The lock-screen wallpaper gallery remains disabled.
 
 ## Download
 

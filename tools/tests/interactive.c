@@ -4,6 +4,18 @@
 
 int main(void)
 {
+    assert(rw_serial_gpu_pct(1927 + 518, 5036) == 48);
+    assert(rw_serial_gpu_pct(700, 500) == 100);
+    assert(rw_serial_gpu_pct(0, 100) == 0);
+    assert(rw_serial_gpu_pct(0, 0) == -1);
+    assert(rw_light_gpu_floor(0, 1) == 260000);
+    assert(rw_light_gpu_floor(1, 0) == 377000);
+    assert(rw_light_gpu_floor(1, 1) == 455000);
+    assert(rw_touch_fallback_us(50000, 1, 0, 1) == 250000);
+    assert(rw_touch_fallback_us(50000, 1, 1, 1) == 50000);
+    assert(rw_touch_fallback_us(50000, 1, 0, 0) == 50000);
+    assert(rw_touch_fallback_us(8000, 1, 0, 1) == 8000);
+    assert(rw_touch_fallback_us(50000, 0, 0, 1) == 50000);
     assert(rw_battery_stage(0, -999) == 0);
     assert(rw_battery_stage(0, 399) == 0);
     assert(rw_battery_stage(0, 400) == 1);
