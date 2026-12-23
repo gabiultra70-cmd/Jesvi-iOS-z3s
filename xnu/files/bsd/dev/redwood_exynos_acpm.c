@@ -537,8 +537,10 @@ enum { PROF_NORMAL = 0, PROF_LPM = 1, PROF_OFF = 2 };
  */
 extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
 extern uint64_t redwood_audio_active_at;
+extern int redwood_battery_external(void);
 static uint32_t scroff_little = 1;
-static int scroff_little_on;            /* the scheduler has cores 0-3 only now */
+static int scroff_little_on;            /* scheduler restricted to the little cluster */
+static unsigned scroff_idle_ms;         /* scroff_lock, saturates after five quiet seconds */
 static uint32_t scroff_little_switches;
 LCK_GRP_DECLARE(scroff_lck_grp, "redwood-scroff");
 LCK_MTX_DECLARE(scroff_lock, &scroff_lck_grp);
@@ -565,7 +567,7 @@ static uint32_t bigpark_switches;
 static void
 cores_apply(void)                       /* scroff_lock held */
 {
-	uint32_t m = scroff_little_on ? 0x0fu : 0xffu;
+	uint32_t m = !scroff_little_on ? 0xffu : scroff_idle_ms >= RW_STANDBY_MS ? 0x03u : 0x0fu;
 
 	if (bigoff_on || bigpark_on) {
 		m &= ~0xc0u;
@@ -580,6 +582,7 @@ scroff_little_set(int on)               /* scroff_lock held */
 		return;
 	}
 	scroff_little_on = on;
+	scroff_idle_ms = 0;
 	scroff_little_switches++;
 	cores_apply();
 }
@@ -698,7 +701,7 @@ redwood_dvfs_display(int on)
 {
 	redwood_screen_on = on != 0;
 	redwood_display_is_on = on != 0;
-	if (on && scroff_little_on) {
+	if (on) {
 		lck_mtx_lock(&scroff_lock);
 		scroff_little_set(0);
 		lck_mtx_unlock(&scroff_lock);
@@ -707,18 +710,27 @@ redwood_dvfs_display(int on)
 	thread_wakeup((event_t)&redwood_display_is_on);  /* Wi-Fi power save follows the screen (redwood_bcm4375.c) */
 }
 
+static int
+scroff_allowed(void)
+{
+	int want = scroff_little && prof_sleep && !redwood_screen_on;
+
+	uint64_t last = redwood_audio_active_at;
+	if (want && last != 0) {
+		uint64_t hold;
+
+		nanoseconds_to_absolutetime(10ull * NSEC_PER_SEC, &hold);
+		uint64_t now = mach_absolute_time();
+		want = now >= last && now - last >= hold;
+	}
+	return want;
+}
+
 /* from the governor's thread, every tick */
 static void
 scroff_little_check(void)
 {
-	int want = scroff_little && prof_sleep && !redwood_screen_on;
-
-	if (want && redwood_audio_active_at != 0) {
-		uint64_t hold;
-
-		nanoseconds_to_absolutetime(10ull * NSEC_PER_SEC, &hold);
-		want = mach_absolute_time() - redwood_audio_active_at >= hold;
-	}
+	int want = scroff_allowed();
 	if (want == scroff_little_on) {
 		return;
 	}
@@ -729,6 +741,27 @@ scroff_little_check(void)
 	scroff_little_set(want);
 	lck_mtx_unlock(&scroff_lock);
 	dlog("power: screen off: %s", scroff_little_on ? "small cores only (0-3)" : "all 8 cores");
+}
+
+/* Use the existing scheduler recommendation and per-core suspend path.
+ * Keep CPU0 and a second A55 available. Never offline CPUs or change
+ * interrupts. Wake resets the mask synchronously under this same lock. */
+static void
+scroff_consolidate(unsigned ms, int little, int gpu)
+{
+	unsigned changed = 0;
+	lck_mtx_lock(&scroff_lock);
+	if (scroff_little_on) {
+		int allowed = real_ncpus == 8 && scroff_allowed() && redwood_battery_external() == 0;
+		int was = scroff_idle_ms >= RW_STANDBY_MS;
+		scroff_idle_ms = rw_standby_next(scroff_idle_ms, ms, allowed, little, gpu);
+		if (was != (scroff_idle_ms >= RW_STANDBY_MS)) {
+			cores_apply();
+			changed = was ? 4u : 2u;
+		}
+	}
+	lck_mtx_unlock(&scroff_lock);
+	if (changed) dlog("power: standby: recommended A55 cores=%u cpu=%d gpu=%d", changed, little, gpu);
 }
 
 static int
@@ -795,7 +828,7 @@ SYSCTL_INT(_kern_redwood, OID_AUTO, bigoff_now, CTLFLAG_RD | CTLFLAG_LOCKED,
 SYSCTL_UINT(_kern_redwood, OID_AUTO, bigoff_switches, CTLFLAG_RD | CTLFLAG_LOCKED,
     &bigoff_switches, 0, "times the hot-big-cores hotplug switched");
 SYSCTL_INT(_kern_redwood, OID_AUTO, scroff_little_now, CTLFLAG_RD | CTLFLAG_LOCKED,
-    &scroff_little_on, 0, "1: the scheduler has cores 0-3 only right now");
+    &scroff_little_on, 0, "1: the scheduler is restricted to the little cluster");
 SYSCTL_UINT(_kern_redwood, OID_AUTO, scroff_little_switches, CTLFLAG_RD | CTLFLAG_LOCKED,
     &scroff_little_switches, 0, "times the screen-off small-cores mode was switched");
 /*
@@ -889,6 +922,9 @@ redwood_gpu_slow_wake(uint64_t now)
 	static uint64_t last;
 	os_atomic_inc(&gov_slow_jobs, relaxed);
 	if (gov_quiet) {
+		/* No interactive boost for a background job. Periodic load
+		 * accounting and the existing screen-off caps still apply. */
+		if (!redwood_screen_on && prof_sleep) return;
 		uint64_t delta;
 		absolutetime_to_nanoseconds(now - last, &delta);
 		if (last && delta < 16 * NSEC_PER_MSEC) return;
@@ -1670,6 +1706,10 @@ acpm_thread(void *arg, wait_result_t wr_unused)
 			}
 		}
 		if (mode >= 2) {
+			if (gov_quiet && !redwood_screen_on) {
+				scroff_consolidate(step * GOV_TICK_MS, govern ? gov_last_busy[0] : -1,
+				    govern && govern_gpu ? gov_last_busy[3] : -1);
+			}
 			bigpark_check(gov_last_busy[1], gov_last_busy[2]);
 		}
 		/* Once hot, keep the short tick even if the display sleeps. */

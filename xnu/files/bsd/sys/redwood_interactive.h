@@ -4,6 +4,19 @@
 
 #define RW_IDLE_TICKS 20u
 
+/* Wait five seconds before consolidating background work. The longer
+ * screen-off governor interval is accounted for in milliseconds. */
+#define RW_STANDBY_MS 5000u
+static inline unsigned
+rw_standby_next(unsigned elapsed, unsigned ms, int eligible, int little, int gpu)
+{
+    if (!eligible || little < 0 || gpu < 0) return 0;
+    if (elapsed >= RW_STANDBY_MS)
+        return little >= 45 || gpu >= 10 ? 0 : RW_STANDBY_MS;
+    if (little > 15 || gpu > 2) return 0;
+    return ms >= RW_STANDBY_MS - elapsed ? RW_STANDBY_MS : elapsed + ms;
+}
+
 /* The Mali scheduler has one running job. Fragment and tiler time
  * cannot overlap. Completions can straddle the sampling boundary. */
 static inline int

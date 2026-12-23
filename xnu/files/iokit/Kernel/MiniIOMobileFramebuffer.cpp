@@ -194,6 +194,8 @@ static uint32_t gFadeDD = 1, gOffFadeMs = 0;
 static uint32_t gOffAlpha = 1;
 static uint32_t gOnFadeMs = 0;          /* power on: the picture fades in over this many ms (fb.fade 4th number; 0 off: off by default, the user saw no difference) */
 static TUNABLE(uint32_t, gOffMask, "fb_offmask", 1);    /* display off: DECON's trigger masked (fb_offmask=0 keeps frames going) */
+/* Only the z3s profile enables dvfs_quiet. Keep the other panel paths unchanged. */
+static TUNABLE(uint32_t, gPanelStandby, "dvfs_quiet", 0);
 /*
  * fb_mode_lpref=1 (B, 2026-11-06): the gate lets DSIM_UNDERRUN_CTRL (the command-mode underrun reference, dtbo
  * cmd_lp_ref) through whatever it holds. The first fb_mode=1 run found UEFI's 0x138b there, not the dtbo's 0x1e6e,
@@ -831,6 +833,16 @@ public:
 	bool            fPacketGo;              /* DSIM writes with PKT_GO, as Samsung's dsim_write_data() does */
 	void brightnessRequest(uint32_t level, uint32_t fade16 = 0);
 	void displayPower(bool on);
+	bool writeDisplay(bool on);
+	void setDisplay(bool on);
+	void enterStandby(void);
+	void resumeRefresh(void);
+	static void checkPower(thread_call_param_t self, thread_call_param_t unused);
+	thread_call_t   fCheckCall;
+	uint64_t        fCheckAt;
+	uint32_t        fCheckFrames;
+	bool            fCheckOn, fCheckRetried, fPowerUncertain;
+	uint32_t        fStandby;               /* sampled by refresh timers without taking the DSIM lock */
 	IOLock *        fDsimLock;              /* one DSIM command sequence at a time */
 	bool            fDsimReads;             /* DCS reads work (a read timed out: none tried again) */
 	bool            fDisplayOff;
@@ -2160,6 +2172,10 @@ IOMobileFramebuffer::blSetup(void)
 	fDsimLock = IOLockAlloc();
 	fDsimReads = true;
 	if (gBL) {
+		if (gPanelStandby) {
+			fCheckCall = thread_call_allocate_with_options(&IOMobileFramebuffer::checkPower, this,
+			    THREAD_CALL_PRIORITY_KERNEL, THREAD_CALL_OPTIONS_ONCE);
+		}
 		fBLCall = thread_call_allocate_with_options(&IOMobileFramebuffer::blWork, this, THREAD_CALL_PRIORITY_KERNEL,
 		    THREAD_CALL_OPTIONS_ONCE);
 		IOLockLock(fDsimLock);
@@ -2225,10 +2241,10 @@ IOMobileFramebuffer::dsimRead(uint8_t command, uint8_t * out, uint32_t max)
 		word = dpuRead(fDsim, DSIM_RXFIFO);
 		switch (word & 0xff) {
 		case DSI_RX_SHORT_1:
-			out[got++] = (uint8_t) (word >> 8);
+			if (got < max) out[got++] = (uint8_t) (word >> 8);
 			break;
 		case DSI_RX_SHORT_2:
-			out[got++] = (uint8_t) (word >> 8);
+			if (got < max) out[got++] = (uint8_t) (word >> 8);
 			if (got < max) {
 				out[got++] = (uint8_t) (word >> 16);
 			}
@@ -2355,12 +2371,99 @@ IOMobileFramebuffer::blSend(uint32_t dbv, uint32_t aor, const uint8_t *gamma, bo
 	return dsimWrite(keyOff, sizeof(keyOff)) && ok;
 }
 
+/* Hubble3 display_on/off_cmdtbl: bracket DCS 29/28 with the level-one
+ * command sequence, as we already do for mode changes. Always close it,
+ * including after a FIFO timeout. All transitions hold fDsimLock. */
+bool
+IOMobileFramebuffer::writeDisplay(bool on)
+{
+	const uint8_t command[] = { (uint8_t)(on ? 0x29 : 0x28) };
+	if (!gPanelStandby) return dsimWrite(command, sizeof(command));
+	static const uint8_t begin[] = { 0x9F, 0xA5, 0xA5 }, end[] = { 0x9F, 0x5A, 0x5A };
+	bool sent = dsimWrite(begin, sizeof(begin)) && dsimWrite(command, sizeof(command));
+	return dsimWrite(end, sizeof(end)) && sent;
+}
+
+void
+IOMobileFramebuffer::enterStandby(void)
+{
+	fDisplayOff = true;
+	offFrames(true);
+	if (gPanelStandby) __atomic_store_n(&fStandby, 1, __ATOMIC_RELEASE);
+	redwood_dvfs_display(0);
+}
+
+void
+IOMobileFramebuffer::setDisplay(bool on)
+{
+	bool sent = writeDisplay(on);
+	fPowerUncertain = gPanelStandby && !sent;
+	if (on && (sent || gPanelStandby)) {
+		fDisplayOff = false;
+		if (gPanelStandby) {
+			__atomic_store_n(&fStandby, 0, __ATOMIC_RELEASE);
+			if (fBLCall != NULL) thread_call_enter(fBLCall);
+		}
+	} else if (!on && sent) {
+		enterStandby();
+	}
+	fbSay("fb: bl: display %s (DCS %02x) %s\n", on ? "on" : "off", on ? 0x29 : 0x28, sent ? "sent" : "NOT SENT");
+	if (fCheckCall != NULL) {
+		fCheckOn = on;
+		fCheckRetried = false;
+		fCheckFrames = fDecon ? dpuRead(fDecon, DECON_FRAME_COUNT) : 0;
+		clock_interval_to_deadline(180, NSEC_PER_MSEC, &fCheckAt);
+		thread_call_enter_delayed(fCheckCall, fCheckAt);
+	}
+}
+
+/* FIFO completion alone cannot confirm the panel state. Check once after
+ * settling. Retry once on a failed transfer or a contrary display bit.
+ * A stale callback can run after cancellation or even a second power change. */
+void
+IOMobileFramebuffer::checkPower(thread_call_param_t self, thread_call_param_t unused __unused)
+{
+	IOMobileFramebuffer *fb = (IOMobileFramebuffer *)self;
+	IOLockLock(fb->fDsimLock);
+	if (!fb->fCheckAt || mach_absolute_time() < fb->fCheckAt) {
+		if (fb->fCheckAt) thread_call_enter_delayed(fb->fCheckCall, fb->fCheckAt);
+		IOLockUnlock(fb->fDsimLock);
+		return;
+	}
+	fb->fCheckAt = 0;
+	bool on = fb->fCheckOn;
+	uint8_t mode = 0;
+	bool valid = fb->dsimRead(0x0A, &mode, 1) == 1 && mode != 0 && mode != 0xff;
+	bool mismatch = valid && ((mode & 0x04) != 0) != on;
+	int masked = -1;
+	uint32_t frames = 0;
+	if (fb->fDecon) {
+		masked = (dpuRead(fb->fDecon, DECON_TRIG_CONTROL) & DECON_TRIG_MASK) != 0;
+		frames = dpuRead(fb->fDecon, DECON_FRAME_COUNT) - fb->fCheckFrames;
+	}
+	bool badMask = gOffMask && masked >= 0 && (masked != 0) == on;
+	fbSay("fb: standby: want=%u display=%d mode=%02x masked=%d frames=%u retry=%u\n",
+	    (unsigned)on, valid ? (int)((mode & 0x04) != 0) : -1, mode, masked, frames, (unsigned)fb->fCheckRetried);
+	if (!fb->fCheckRetried && (mismatch || fb->fPowerUncertain || badMask)) {
+		fb->fCheckRetried = true;
+		if (mismatch || fb->fPowerUncertain) fb->fPowerUncertain = !fb->writeDisplay(on);
+		if (!on && !fb->fDisplayOff && (!fb->fPowerUncertain || (valid && !mismatch))) fb->enterStandby();
+		if (badMask && fb->fDisplayOff == !on) fb->offFrames(!on);
+		fb->fCheckFrames = fb->fDecon ? dpuRead(fb->fDecon, DECON_FRAME_COUNT) : 0;
+		clock_interval_to_deadline(180, NSEC_PER_MSEC, &fb->fCheckAt);
+		thread_call_enter_delayed(fb->fCheckCall, fb->fCheckAt);
+	} else {
+		if (valid) fb->fPowerUncertain = mismatch;
+		if (!on && valid && !mismatch && !fb->fDisplayOff) fb->enterStandby();
+	}
+	IOLockUnlock(fb->fDsimLock);
+}
+
 /* Software fades complete before DCS 28; wake cancels pending off under the same lock. */
 void
 IOMobileFramebuffer::offWork(thread_call_param_t self, thread_call_param_t unused __unused)
 {
 	IOMobileFramebuffer *fb = (IOMobileFramebuffer *)self;
-	const uint8_t command[] = { 0x28 };
 	IOLockLock(fb->fDsimLock);
 	if (!fb->fOffPending) { IOLockUnlock(fb->fDsimLock); return; }
 	IOLockLock(fb->fBLLock);
@@ -2375,33 +2478,36 @@ IOMobileFramebuffer::offWork(thread_call_param_t self, thread_call_param_t unuse
 	if (unfinished && mach_absolute_time() < end + grace) {
 		uint64_t next;
 		clock_interval_to_deadline(1000000u / refreshHz(), kMicrosecondScale, &next);
-		IOLockUnlock(fb->fDsimLock);
 		thread_call_enter_delayed(fb->fOffCall, next);
+		IOLockUnlock(fb->fDsimLock);
 		return;
 	}
 	fb->fOffPending = false;
-	bool ok = fb->dsimWrite(command, sizeof(command));
-	if (ok) { fb->fDisplayOff = true; fb->offFrames(true); redwood_dvfs_display(0); }
+	fb->setDisplay(false);
 	IOLockUnlock(fb->fDsimLock);
-	fbSay("fb: bl: display off after fade (DCS 28) %s\n", ok ? "sent" : "NOT SENT");
 }
 
 void
 IOMobileFramebuffer::displayPower(bool on)
 {
-	const uint8_t command[] = { (uint8_t)(on ? 0x29 : 0x28) };
 	if (fDsim == NULL || !gBL) return;
 	IOLockLock(fDsimLock);
 	if (on && fOffPending) {
 		fOffPending = false;
 		if (fOffCall != NULL) thread_call_cancel(fOffCall);
-		alphaFadeIn();                  /* (the picture had been fading out) */
-		redwood_gov_boost(redwood_wake_boost_ms);
-		IOLockUnlock(fDsimLock);
-		fbSay("fb: bl: display off cancelled by wake\n");
-		return;
+		if (!fPowerUncertain && !fDisplayOff) {
+			alphaFadeIn();                  /* (the picture had been fading out) */
+			redwood_gov_boost(redwood_wake_boost_ms);
+			IOLockUnlock(fDsimLock);
+			fbSay("fb: bl: display off cancelled by wake\n");
+			return;
+		}
 	}
-	if (fDisplayOff == !on || (!on && fOffPending)) { IOLockUnlock(fDsimLock); return; }
+	if ((fDisplayOff == !on && !fPowerUncertain) || (!on && fOffPending)) { IOLockUnlock(fDsimLock); return; }
+	if (fCheckAt) {
+		fCheckAt = 0;
+		thread_call_cancel(fCheckCall);
+	}
 	if (on) { offFrames(false); alphaFadeIn(); redwood_dvfs_display(1); redwood_gov_boost(redwood_wake_boost_ms); }
 	if (!on) {
 		uint64_t at = 0, settle;
@@ -2431,10 +2537,9 @@ IOMobileFramebuffer::displayPower(bool on)
 			}
 		}
 	}
-	bool ok = dsimWrite(command, sizeof(command));
-	if (ok) { fDisplayOff = !on; if (!on) offFrames(true); redwood_dvfs_display(on); }
+	setDisplay(on);
 	IOLockUnlock(fDsimLock);
-	fbSay("fb: bl: display %s (DCS %02x) %s\n", on ? "on" : "off", command[0], ok ? "sent" : "NOT SENT");
+	if (on && gPanelStandby) resumeRefresh();
 }
 
 /* nits in 16.16 to the panel's DBV, between the steps of Samsung's table */
@@ -2490,10 +2595,16 @@ IOMobileFramebuffer::blWork(thread_call_param_t self, thread_call_param_t unused
 		uint64_t began, nits;
 		bool ok;
 
-		uint64_t fstart, flen, now = mach_absolute_time();
+		uint64_t fstart, flen, now;
 		uint32_t from;
 		bool more = false;
 
+		IOLockLock(fb->fDsimLock);
+		if (gPanelStandby && fb->fDisplayOff && !gAODDim) {
+			IOLockUnlock(fb->fDsimLock);
+			return;  /* setDisplay(true) replays the latest request and thermal cap */
+		}
+		now = mach_absolute_time();
 		IOLockLock(fb->fBLLock);
 		target = aodLevel(fb->fBLTarget);
 		from = fb->fFadeFrom;
@@ -2516,7 +2627,6 @@ IOMobileFramebuffer::blWork(thread_call_param_t self, thread_call_param_t unused
 		if (gBLThermalCap != 0 && target > gBLThermalCap) {
 			target = gBLThermalCap;
 		}
-		IOLockLock(fb->fDsimLock);
 		dbv = nitsToDBV(target);
 		nits = (uint64_t) target < ((uint64_t) kPanelMaxNits << 16) ? target : (uint64_t) kPanelMaxNits << 16;
 		aor = fb->fAor0 < PANEL_AOR_DARKEST ?
@@ -2692,7 +2802,7 @@ IOMobileFramebuffer::alphaSet(uint32_t alpha)
 void
 IOMobileFramebuffer::offFrames(bool off)
 {
-	if (fDecon == NULL || !gOffMask || off == fFramesMasked) {
+	if (fDecon == NULL || !gOffMask || (!gPanelStandby && off == fFramesMasked)) {
 		return;
 	}
 	uint32_t trig = dpuRead(fDecon, DECON_TRIG_CONTROL);
@@ -3607,6 +3717,7 @@ class IOMobileFramebufferUserClient : public IOUserClient
 	uint64_t                fVSyncCount;
 	uint64_t                fVSyncTime;             /* when the refresh being waited for is due */
 	bool                    fVSyncRunning;
+	bool                    fSlowRefresh;
 	bool                    fClosed;
 
 	static void vsyncFired(thread_call_param_t self, thread_call_param_t unused);
@@ -3614,6 +3725,7 @@ class IOMobileFramebufferUserClient : public IOUserClient
 	void armVSync(void);
 
 public:
+	static void resumeClient(IOService *service, void *unused);
 	virtual bool initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties) APPLE_KEXT_OVERRIDE;
 	virtual bool start(IOService * provider) APPLE_KEXT_OVERRIDE;
 	virtual IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
@@ -3624,6 +3736,29 @@ public:
 };
 
 OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient);
+
+/* The power client and refresh subscriber need not be the same client.
+ * Walk live clients only on wake, outside fDsimLock. A timer that already
+ * fired will see the new state itself when it takes the client lock. */
+void
+IOMobileFramebuffer::resumeRefresh(void)
+{
+	applyToClients(&IOMobileFramebufferUserClient::resumeClient, NULL);
+}
+
+void
+IOMobileFramebufferUserClient::resumeClient(IOService *service, void *unused __unused)
+{
+	IOMobileFramebufferUserClient *client = OSDynamicCast(IOMobileFramebufferUserClient, service);
+	if (!client || !client->fLock) return;
+	IOLockLock(client->fLock);
+	if (!client->fClosed && client->fSlowRefresh && client->fVSyncRunning &&
+	    thread_call_cancel(client->fVSyncCall)) {
+		client->fVSyncTime = 0;
+		client->armVSync();
+	}
+	IOLockUnlock(client->fLock);
+}
 
 bool
 IOMobileFramebufferUserClient::initWithTask(task_t owningTask, void * securityID, UInt32 type, OSDictionary * properties)
@@ -3715,6 +3850,15 @@ void
 IOMobileFramebufferUserClient::armVSync(void)
 {
 	uint64_t period, now = mach_absolute_time();
+
+	/* DECON has stopped. Retain a slow fallback for a subscriber still
+	 * waiting for callbacks, independent of the wake notification. */
+	fSlowRefresh = fOwner && __atomic_load_n(&fOwner->fStandby, __ATOMIC_ACQUIRE) && !gAODDim;
+	if (fSlowRefresh) {
+		clock_interval_to_deadline(250, NSEC_PER_MSEC, &fVSyncTime);
+		thread_call_enter_delayed(fVSyncCall, fVSyncTime);
+		return;
+	}
 
 	/* one refresh after the last, not after whenever we got round to this: the rate does not drift */
 	nanoseconds_to_absolutetime(NSEC_PER_SEC / refreshHz(), &period);

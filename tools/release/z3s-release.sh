@@ -30,6 +30,20 @@ verify() {
 }
 verify "$rom" install fresh
 verify "$restore" restore restore
+if [[ "${REBUILD_ONLY:-false}" == true ]]; then
+  unzip -tq "$rom"
+  unzip -tq "$restore"
+  {
+    printf '## SM-G988B rebuild %s\n\n' "$tag"
+    printf '[Download the rebuilt ZIPs](%s) from commit `%s`. The published release and tag are unchanged.\n\n' "$url" "$GITHUB_SHA"
+    printf '**Back up first. Both the fresh installer and Restore erase user data.** Restore only prepares the Android partition layout.\n\n'
+    printf 'SHA-256\n\n```\n'
+    cat assets/SHA256SUMS
+    printf '```\n'
+  } >> "$GITHUB_STEP_SUMMARY"
+  exit 0
+fi
+[[ "${REBUILD_ONLY:-false}" == false ]]
 cp "$restore" assets/
 cat > notes.md <<EOF
 Jesvi iOS $tag for **Galaxy S20 Ultra SM-G988B (z3s)**.

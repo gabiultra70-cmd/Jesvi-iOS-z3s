@@ -4,6 +4,22 @@
 
 int main(void)
 {
+    for (unsigned ms = 50; ms <= 1000; ms += 50) {
+        unsigned elapsed = 0;
+        for (unsigned t = 0; t < 5000; t += ms) {
+            assert(elapsed == t);
+            elapsed = rw_standby_next(elapsed, ms, 1, 15, 2);
+        }
+        assert(elapsed == RW_STANDBY_MS);
+    }
+    assert(!rw_standby_next(4500, 500, 1, 16, 0));
+    assert(!rw_standby_next(4500, 500, 1, 0, 3));
+    assert(rw_standby_next(5000, 500, 1, 44, 9) == RW_STANDBY_MS);
+    assert(!rw_standby_next(5000, 500, 1, 45, 0));
+    assert(!rw_standby_next(5000, 500, 1, 0, 10));
+    assert(!rw_standby_next(5000, 500, 0, 0, 0));
+    assert(!rw_standby_next(5000, 500, 1, -1, 0));
+    assert(!rw_standby_next(5000, 500, 1, 0, -1));
     assert(rw_serial_gpu_pct(1927 + 518, 5036) == 48);
     assert(rw_serial_gpu_pct(700, 500) == 100);
     assert(rw_serial_gpu_pct(0, 100) == 0);

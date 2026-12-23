@@ -1,5 +1,5 @@
 name: Release Jesvi iOS for S20 Ultra
-run-name: Release v${{ inputs.version }} for SM-G988B
+run-name: ${{ inputs.rebuild_only && 'Rebuild' || 'Release' }} v${{ inputs.version }} for SM-G988B
 on:
   workflow_dispatch:
     inputs:
@@ -7,6 +7,10 @@ on:
         description: Public release version (e.g. 0.10.0, without v)
         required: true
         type: string
+      rebuild_only:
+        description: Rebuild an existing version as an Actions download. Keep its release and tag unchanged.
+        type: boolean
+        default: false
       runner:
         description: GitHub Mac runner (hosted uses macOS 15)
         type: choice
@@ -21,15 +25,20 @@ jobs:
   prepare:
     runs-on: ubuntu-24.04
     steps:
-      - name: Require a new version on the default branch
+      - name: Check the version and default branch
         env:
           VERSION: ${{ inputs.version }}
+          REBUILD_ONLY: ${{ inputs.rebuild_only }}
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$REBUILD_ONLY" == true ]]; then
+            gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" >/dev/null
+            exit 0
+          fi
           if gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 ||
              gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
             echo "::error::That version already exists."
@@ -48,6 +57,7 @@ jobs:
       s20ultra: true
       outputs: twrp restore
   publish:
+    name: ${{ inputs.rebuild_only && 'Verify rebuilt ZIPs' || 'Verify and publish release' }}
     needs: image
     concurrency:
       group: z3s-publish-v${{ inputs.version }}
@@ -59,6 +69,7 @@ jobs:
       actions: read
     steps:
       - name: Check that the release is still unpublished
+        if: ${{ !inputs.rebuild_only }}
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
@@ -74,8 +85,9 @@ jobs:
         with:
           pattern: jesvi-ios-z3s-${{ github.run_id }}-*
           path: packages
-      - name: Verify the two ZIPs and publish the release
+      - name: Verify both ZIPs and apply the requested publication setting
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          REBUILD_ONLY: ${{ inputs.rebuild_only }}
         run: bash tools/release/z3s-release.sh
