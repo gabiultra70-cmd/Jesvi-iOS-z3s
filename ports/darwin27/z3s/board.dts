@@ -29,6 +29,7 @@
 		fastboot-product = "xnuloader";
 		cpus = <1>;
 		bootargs = "debug=0x14e", "fuel=0", "charge=0", "ufs=0", "ufs_write=0",
-			   "fb_hz=60", "panel_hz=60", "fbwidth=1080", "fbheight=2400";
+			   "fb_hz=60", "panel_hz=60", "fbwidth=1080", "fbheight=2400",
+			   "bootcpu=4", "loader_return_after=120", "domains=0", "links=0", "modem_low=0", "rd=md0";
 	};
 };

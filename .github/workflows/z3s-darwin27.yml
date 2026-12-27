@@ -98,8 +98,11 @@ jobs:
           set -euo pipefail
           IDENTITY=/dev/null arch/arm64/boot/build.sh
           QEMU_GIC=2 tools/qemu-kernel.sh --cpus 2 --ramdisk ../diagnostic.img --boot-args rd=md0 \
-             --until 'a shell on the console|panic\(' --seconds 360 --log ../serial.log ../mach.z3s
-          for marker in "jumping to" "Darwin Kernel Version" "board: qemu-virt" 'apfs: volume 0 "Root"' "user space: /sbin/launchd, pid 1" "a shell on the console"; do
+             --until 'a shell on the console|panic\(' --seconds 360 --log ../serial.log \
+             --type 'threads 2\nlocks 2\n' --after 1 ../mach.z3s
+          for marker in "jumping to" "Darwin Kernel Version" "board: qemu-virt" 'apfs: volume 0 "Root"' \
+            "user space: /sbin/launchd, pid 1" "a shell on the console" "threads: 2 threads on 2 processors did" \
+            "locks: 2 threads added 400000 of 400000"; do
             grep -aF "$marker" ../serial.log | cut -c 1-160
           done
           if grep -aFq 'panic(' ../serial.log; then exit 1; fi

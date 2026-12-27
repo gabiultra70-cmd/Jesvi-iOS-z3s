@@ -25,11 +25,12 @@ INPUTS = [
     "tools/qemu-kernel.sh", "tools/kernel-view.sh", "tools/ci-say.sh", "workbench",
     ":(exclude)arch/arm64/boot/uefi", ":(exclude)arch/arm64/boot/dts/c2s",
 ]
-BASE_ARGS = "debug=0x14e fuel=0 charge=0 ufs=0 ufs_write=0 fb_hz=60 panel_hz=60 fbwidth=1080 fbheight=2400"
+BASE_ARGS = ("debug=0x14e fuel=0 charge=0 ufs=0 ufs_write=0 fb_hz=60 panel_hz=60 fbwidth=1080 fbheight=2400 "
+             "bootcpu=4 loader_return_after=120 domains=0 links=0 modem_low=0 rd=md0")
 PROFILES = {
-    "first": BASE_ARGS + " cpus=1 rd=md0",
-    "smp": BASE_ARGS + " cpus=7 rd=md0",
-    "metal": BASE_ARGS + " cpus=7 rd=md0 mali=1 metal=1",
+    "first": BASE_ARGS + " cpus=1 clocks=0 rests=0",
+    "smp": BASE_ARGS + " cpus=7 clocks_max=85",
+    "metal": BASE_ARGS + " cpus=7 clocks_max=85 mali=1 metal=1",
 }
 
 
@@ -79,6 +80,8 @@ def phone_loader(boot):
 	    GOP->mode->info == NULL || GOP->mode->fb_base == 0)""", "if (!z3s_display(GOP->mode))")
     edit(boot / "loader.c", 'print("platform %s\\n", PLAT->name);',
          'if (PLAT != &platform_z3s) return EFI_ERROR_BIT | 3;\n\tprint("platform %s\\n", PLAT->name);')
+    # A diagnostic run must not select recovery as the next boot target.
+    edit(boot / "loader.c", "\tif (PLAT->exynos_pmu != 0) {\n\t\texynos_start_into(INFORM3_RECOVERY);\n\t}", "")
     # No log partition, DSU changes or raw storage writes on an unqualified phone.
     log = boot / "src/logstore.c"
     raw = log.read_text(encoding="utf-8")
@@ -98,7 +101,7 @@ dsu_write(efi_block_io *data, uint64_t offset, const uint8_t *src, uint64_t n)
     edit(boot / "src/commands.c", "\tint busy = running_live != NULL;", """\tint busy = running_live != NULL;
 
 	if (!(starts_with(cmd, "getvar:") || str_eq(cmd, "oem log") || str_eq(cmd, "upload") ||
-	    str_eq(cmd, "oem memmap") || str_eq(cmd, "oem selftest") || str_eq(cmd, "oem run") ||
+	    str_eq(cmd, "oem memmap") || str_eq(cmd, "oem run") || str_eq(cmd, "oem stop") ||
 	    (!busy && starts_with(cmd, "download:")))) {
 		fb_reply("FAIL", "z3s RAM diagnostic loader");
 		return;
@@ -108,6 +111,7 @@ dsu_write(efi_block_io *data, uint64_t offset, const uint8_t *src, uint64_t n)
     edit(boot / "src/run.c", 'const char *base_cmdline = (PLAT->uart != 0 && !own_serial) ? "debug=0x8 serial=3 " : "debug=0x8 ";',
          'const char *base_cmdline = (PLAT->uart != 0 && !own_serial) ? "serial=3 " : "";')
     edit(boot / "src/run.c", "\tif (!have_checkpoint) {", """\tif (pi.forced_base || pi.resident || pi.resident_rd || pi.identity || pi.own_start ||
+	    pi.logo || pi.checkpoint || pi.usb_mode ||
 	    !pi.ramdisk || !pi.ramdisk_size || !(""" + allowed + """)) {
 		print("z3s: expected a RAM diagnostic payload\\n");
 		return 0;

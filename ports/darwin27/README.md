@@ -10,7 +10,7 @@ The S20 Ultra and Note20 Ultra share a framebuffer address. The build contains o
 
 The Samsung Mu firmware reads its loader from the small slot in the firmware image. Once started, the EFI application obtains a separate 64 MiB staging allocation for USB downloads. It avoids the modem, firmware and display ranges and both EL2 reservations. The loader has no disk write path. Boot arguments disable UFS, charging and unverified peripherals. Logs remain in RAM.
 
-The diagnostic profiles request one core, seven cores, then seven with Mali and Metal enabled. They keep firmware scanout at 60 Hz with a 1080 × 2400 render request. The test root has no Apple apps, compositor or Metal plug-in. It can exercise the kernel side only.
+The diagnostic profiles request one core, seven cores, then seven with Mali and Metal enabled. Core 4 starts the kernel so the original core can service USB, including live logs and the stop command. Each run requests a return to the loader after 120 seconds. The one-core profile leaves the firmware clocks alone. The others use the upstream 85 percent clock ceiling. They request 60 Hz and 1080 × 2400 rendering, with the panel in its firmware mode. The test root has no Apple apps, compositor or Metal plug-in. It can exercise the kernel side only.
 
 ## Build and verification
 
@@ -24,6 +24,10 @@ python3 ports/darwin27/prepare.py ../reference ../phone
 ```
 
 The build pins the reference commit in `prepare.py` and refuses a different revision. Follow the workflow for the exact toolchain, kernel, loader and emulator commands.
+
+## Check the downloaded iPhone 11 firmware locally
+
+After the download finishes, run `python3 ports/darwin27/firmware.py` from the repository root. The default path is your Downloads folder. An optional IPSW path may be supplied. The check compares the exact byte count and SHA-256 with [the 24B119 listing](https://ipsw.me/download/iPhone12%2C1/24B119/), verifies the build and board in BuildManifest.plist and reports the packaged image sizes. It never uploads or extracts an image. The size of an encrypted container does not establish how large the final port's file system will be.
 
 ## Before a ROM can be installed
 
