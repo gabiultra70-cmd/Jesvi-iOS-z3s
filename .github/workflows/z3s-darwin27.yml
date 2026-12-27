@@ -1,0 +1,118 @@
+name: S20 Ultra Darwin 27 kernel and loader
+run-name: SM-G988B RAM tests · Darwin 27 port
+on:
+  push:
+    branches: [ios27-z3s]
+    paths:
+      - ports/darwin27/**
+      - .github/workflows/z3s-darwin27.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: z3s-darwin27-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  phone:
+    name: ARM64 kernel, loader and GICv2 boot
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      XNU_CLANG_DIR: /usr/lib/llvm-20/bin
+      KCONFIG_FRAGMENTS: z3s
+      KERNEL_CONFIG: RELEASE
+      PYTHONDONTWRITEBYTECODE: '1'
+      HAKIOS_DEVICES: ''
+      PORT: ${{ github.workspace }}/ports/darwin27
+      THEOS: ${{ github.workspace }}/.build-theos
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned kernel port
+        run: |
+          set -euo pipefail
+          pin=$(python3 -c 'from ports.darwin27.prepare import PIN; print(PIN)')
+          git init -q "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" fetch --no-tags --depth=1 https://github.com/blable3121/Jesvi-iOS.git "$pin"
+          git -C "$RUNNER_TEMP/upstream" update-ref HEAD "$pin"
+          python3 "$PORT/prepare.py" "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/phone"
+          python3 "$PORT/prepare.py" --qemu "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/emulator"
+          cmp "$RUNNER_TEMP"/{phone,emulator}/build/boards/board_table.h
+          cmp "$RUNNER_TEMP"/{phone,emulator}/build/boards/kconfig.h
+      - name: Install Linux build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo apt-get -o Acquire::Retries=3 install -y -q build-essential git curl clang lld python3 perl xz-utils \
+            flex bison m4 autoconf automake gawk uuid-dev clang-20 lld-20 llvm-20 zlib1g-dev libssl-dev \
+            libxml2 qemu-system-arm qemu-efi-aarch64
+      - name: Exercise S20 memory guards, Mali, clocks and interrupt delivery
+        working-directory: ${{ runner.temp }}/phone
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -Iarch/arm64/boot "$PORT/test_stage.c" -o test_stage
+          ./test_stage
+          CC=clang workbench/run.sh mali_driver_test exynos_clock_test gic_v3_irq_test
+      - name: Build ARM64 EFI and the open diagnostic RAM disk
+        working-directory: ${{ runner.temp }}/phone
+        run: |
+          set -euo pipefail
+          IDENTITY=/dev/null arch/arm64/boot/build.sh
+          tools/qemu-root.sh "$RUNNER_TEMP/diagnostic.img"
+      - name: Prepare the phone linker and SDK headers
+        run: |
+          set -euo pipefail
+          mkdir -p "$THEOS/toolchain"
+          cd "$THEOS"
+          curl -fsSL --retry 3 https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz -o tools.tar.xz
+          echo "a72a7a577e2fbe2838b6b5e9c72034fa7d114af96f0e1d4b016f18730ce4056e  tools.tar.xz" | sha256sum -c
+          tar -xJf tools.tar.xz -C toolchain
+          git init -q sdks
+          git -C sdks sparse-checkout init --cone
+          git -C sdks sparse-checkout set iPhoneOS16.5.sdk
+          git -C sdks remote add origin https://github.com/theos/sdks.git
+          git -C sdks config remote.origin.promisor true
+          git -C sdks config remote.origin.partialclonefilter blob:none
+          git -C sdks fetch --filter=blob:none --depth=1 origin 4e758fde09452752d94494591eba65624e4aa56e
+          git -C sdks checkout --detach FETCH_HEAD
+          test -x toolchain/linux/iphone/bin/ld
+          test -d sdks/iPhoneOS16.5.sdk
+      - name: Link the release kernel with the phone linker
+        working-directory: ${{ runner.temp }}/phone
+        run: |
+          set -euo pipefail
+          TOOLCHAIN=cctools XNU_WARNINGS=1 kernel/build.sh 2>&1 | tee ../kernel.log | tail -100
+          cp ../xnu-12377-hakios/BUILD/obj/mach.release.bcm2837 ../mach.z3s
+          cmp build/boards/board_table.h ../xnu-12377-hakios/bsd/dev/board/board_table.h
+          cmp build/boards/kconfig.h ../xnu-12377-hakios/bsd/dev/board/kconfig.h
+      - name: Verify the loader handoff and every RAM payload
+        run: |
+          cd "$RUNNER_TEMP"
+          python3 "$PORT/package.py" phone mach.z3s diagnostic.img kit
+          cd kit
+          sha256sum -c SHA256SUMS
+      - name: Boot the same kernel and test RAM disk in a two-core GICv2 emulator
+        working-directory: ${{ runner.temp }}/emulator
+        run: |
+          set -euo pipefail
+          IDENTITY=/dev/null arch/arm64/boot/build.sh
+          QEMU_GIC=2 tools/qemu-kernel.sh --cpus 2 --ramdisk ../diagnostic.img --boot-args rd=md0 \
+             --until 'a shell on the console|panic\(' --seconds 360 --log ../serial.log ../mach.z3s
+          for marker in "jumping to" "Darwin Kernel Version" "board: qemu-virt" 'apfs: volume 0 "Root"' "user space: /sbin/launchd, pid 1" "a shell on the console"; do
+            grep -aF "$marker" ../serial.log | cut -c 1-160
+          done
+          if grep -aFq 'panic(' ../serial.log; then exit 1; fi
+      - name: Report errors
+        if: failure()
+        run: |
+          cd "$RUNNER_TEMP"
+          for file in kernel.log serial.log xnu-12377-hakios-deps/stage1/*.log; do
+            if [[ -f "$file" ]]; then tail -50 "$file"; fi
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: z3s-ram-diagnostics-NOT-FLASHABLE-${{ github.run_id }}
+          path: ${{ runner.temp }}/kit/
+          retention-days: 14
+          if-no-files-found: error

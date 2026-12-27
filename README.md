@@ -1,4 +1,10 @@
-# Jesvi iOS 16.5
+# Galaxy S20 Ultra · Darwin 27 development
+
+The [SM-G988B port](ports/darwin27/README.md) is in development on this branch.
+The kernel and loader artifacts are for testing and cannot be flashed as a ROM.
+The [iOS 16.5 build](https://github.com/gabiultra70-cmd/Jesvi-iOS-z3s/tree/main) stays on main.
+
+## Jesvi iOS 16.5
 
 Jesvi iOS runs iOS 16.5 (20F66) on the Exynos 990 **Galaxy S20 LTE** x1slte and includes a development port for other **Galaxy S20 Series Devieces** with the exynos 990 SoC. The project builds the XNU 8796.121.2 kernel, UEFI loader, drivers and device services. The iOS system image comes from Apple's iPhone X firmware.
 

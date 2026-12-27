@@ -1,0 +1,15 @@
+SM-G988B z3s 12 GB / 128 GB
+Kernel and UEFI loader for development only
+
+Do not flash this archive or any file in it. There is no recovery installer,
+Android boot image or iOS system in this package. The only root file system is
+a minimal open diagnostic shell. The EFI application expects the matching
+Samsung Mu firmware environment. It has no persistent log or storage target.
+
+mu-loader.xnup carries the EFI application for the Mu handoff. The other
+payloads test one core, seven cores and Mali startup in RAM. The loader
+reserves one core for USB. Passing emulator tests does not establish that
+a phone can boot these files. The Mali probe does not run Apple's Metal UI.
+
+For details and source attribution see ports/darwin27/README.md on the
+ios27-z3s branch of gabiultra70-cmd/Jesvi-iOS-z3s.
