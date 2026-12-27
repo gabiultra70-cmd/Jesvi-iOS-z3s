@@ -2,6 +2,8 @@
 
 The [SM-G988B port](ports/darwin27/README.md) is in development on this branch.
 The kernel and loader artifacts are for testing and cannot be flashed as a ROM.
+The [graphics workflow](.github/workflows/z3s-malimetal.yml) tests the Mali-G77 Valhall interface and builds the arm64e Metal plug-in separately.
+To compare the Mu loader with an existing v2 package locally, run `python3 tools/y2s/check-z3s-handoff.py PATH_TO_FRESH_ZIP PATH_TO_MU_LOADER_XNUP`. This checks the device tree inside the ZIP and simulates the handoff entirely in memory. It does not read a physical phone or change either file.
 The [iOS 16.5 build](https://github.com/gabiultra70-cmd/Jesvi-iOS-z3s/tree/main) stays on main.
 
 ## Jesvi iOS 16.5
