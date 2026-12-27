@@ -69,21 +69,44 @@ class PortChecks(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     storage["survey"](bad)
 
+    def test_verify_native_storage(self):
+        log = log_fixture(4096)
+        p = storage["survey"](log)["partitions"]["userdata"]
+        start, end = p["start_lba"], p["end_lba_inclusive"]
+        log += (f"ufs: unit 5: media 1, {end+1} blocks of 4096 (test)\n"
+                "ufs: 1 raw units, 4 partitions\n"
+                "ufs: unit 5: GPT header crc right (abcd), table of 128 entries crc right (abcd)\n"
+                "ufs: native: unit5 is LUN 0: its GPT header read both ways is the same\n"
+                f"ufs: native: writes allowed into LUN 0, blocks {start}..{end} (test)\n")
+        self.assertEqual(storage["survey"](log)["userdata_lun"], 0)
+        for bad in (log.replace("unit5", "unit0"), log.replace("crc right", "crc WRONG"),
+                    log.replace("1 raw", "2 raw"), log.replace("allowed", "refused")):
+            self.assertIsNone(storage["survey"](bad)["userdata_lun"])
+
     def test_only_read_jesvi_log(self):
         calls = []
+        staged = True
 
         def fake(cmd, **kwargs):
+            if cmd[1] == "-s":
+                self.assertEqual(cmd[2], "xnuloader")
+                cmd = [cmd[0], *cmd[3:]]
             calls.append(cmd[1:] if cmd[1] != "get_staged" else cmd[1:2])
-            replies = {"devices": b"test\tfastboot\n", "product": b"product: xnuloader\n",
+            replies = {"devices": b"xnuloader\tfastboot\n", "product": b"product: xnuloader\n",
+                       "result": b"result: returned 12000 0\n" if staged else b"result: none\n",
                        "screen": b"screen: 1440 3200 5760\n"}
             if cmd[1] == "get_staged":
                 Path(cmd[2]).write_text(log_fixture(4096))
             return type("Response", (), dict(returncode=0, stdout=replies.get(cmd[-1], b""), stderr=b""))
 
         with patch("subprocess.run", side_effect=fake):
-            storage["survey"](storage["lastlog"]())
-        self.assertEqual(calls, [["devices"], ["getvar", "product"], ["getvar", "screen"],
-                                 ["oem", "lastlog"], ["get_staged"]])
+            for staged in (True, False):
+                calls.clear()
+                storage["survey"](storage["lastlog"]())
+                sequence = [["devices"], ["getvar", "product"], ["getvar", "screen"], ["getvar", "result"]]
+                if not staged:
+                    sequence.append(["oem", "lastlog"])
+                self.assertEqual(calls, sequence + [["get_staged"]])
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ The kernel and loader artifacts are for testing and cannot be flashed as a ROM.
 The [graphics workflow](.github/workflows/z3s-malimetal.yml) tests the Mali-G77 Valhall interface and builds the arm64e Metal plug-in separately.
 To compare the Mu loader with an existing v2 package locally, run `python3 tools/y2s/check-z3s-handoff.py PATH_TO_FRESH_ZIP PATH_TO_MU_LOADER_XNUP`. This checks the device tree inside the ZIP and simulates the handoff entirely in memory. It does not read a physical phone or change either file.
 
-On an existing Jesvi v2 device in **Log access (USB)**, `python3 tools/y2s/z3s-storage.py --usb` reads the last saved boot log with fastboot, extracts four partition ranges and discards the temporary copy. Use `--log FILE` for a previously saved full log. A power report omits the loader section. These ranges alone cannot identify the physical storage unit or qualify an installer. Run the offline fixture checks with `python3 tools/tests/test_z3s_darwin27.py`.
+On an existing Jesvi v2 device in **Log access (USB)**, `python3 tools/y2s/z3s-storage.py --usb` reads the returned kernel's boot log with fastboot and falls back to the saved log if necessary. It reports four partition ranges, checks the native data unit against the GPT evidence, extracts GPU and display information when available, and discards the temporary copy. Use `--log FILE` for a previously saved full log. A power report omits the loader section. These measurements do not qualify an installer. Run the offline fixture checks with `python3 tools/tests/test_z3s_darwin27.py`.
 The [iOS 16.5 build](https://github.com/gabiultra70-cmd/Jesvi-iOS-z3s/tree/main) stays on main.
 
 ## Jesvi iOS 16.5
