@@ -1,0 +1,130 @@
+name: S20 Ultra Mali-G77 Metal
+run-name: SM-G988B graphics tests and arm64e build
+on:
+  push:
+    branches: [ios27-z3s]
+    paths:
+      - .github/workflows/z3s-malimetal.yml
+      - ports/darwin27/prepare.py
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: z3s-malimetal-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  graphics:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      THEOS: ${{ runner.temp }}/theos
+      XNUDEPS: ${{ runner.temp }}/cross
+      XNU_CLANG_DIR: /usr/lib/llvm-20/bin
+      MESA_OUT: ${{ runner.temp }}/mesa
+      MESA_TARBALL: ${{ runner.temp }}/mesa-26.2.6.tar.xz
+      GPU: ${{ runner.temp }}/driver/graphics/mali
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch the same Mali source and kernel interface as the kernel job
+        run: |
+          set -euo pipefail
+          pin=$(python3 -c 'from ports.darwin27.prepare import PIN; print(PIN)')
+          echo "PIN=$pin" >> "$GITHUB_ENV"
+          cd "$RUNNER_TEMP"
+          git init -q upstream
+          git -C upstream fetch --no-tags --depth=1 https://github.com/blable3121/Jesvi-iOS.git "$pin"
+          test "$(git -C upstream rev-parse FETCH_HEAD)" = "$pin"
+          mkdir driver
+          git -C upstream archive "$pin" -- graphics/mali include kernel/host/xnu-clang kernel/deps/hostinc NOTICE.md LICENSES | tar -xf - -C driver
+          mkdir -p "$XNUDEPS/host/bin"
+          cp -a driver/kernel/deps/hostinc "$XNUDEPS/"
+          install -m755 driver/kernel/host/xnu-clang "$XNUDEPS/host/bin/xnu-clang"
+          ln -s xnu-clang "$XNUDEPS/host/bin/xnu-clang++"
+          curl -fsSL --retry 3 https://archive.mesa3d.org/mesa-26.2.6.tar.xz -o "$MESA_TARBALL"
+          echo "b9436b3e1a8be76fbd4823dc884f90596ab7c6ac5e1867a305e66ffccfb31a92  $MESA_TARBALL" | sha256sum -c
+      - name: Prepare Mesa and LLVM tools
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -q
+          sudo apt-get -o Acquire::Retries=3 install -y -q build-essential flex bison ninja-build pkg-config \
+            libdrm-dev zlib1g-dev libzstd-dev libexpat1-dev llvm-20 clang-20 python3-venv python3-mako \
+            python3-packaging python3-yaml python3-ply python3-setuptools
+          /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install 'meson==1.10.1'
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: Compile the Metal interface and the Panfrost compiler
+        run: |
+          set -euo pipefail
+          cd "$GPU/mali-metal"
+          make ARCH=9 abi
+          MESA_OFFLINE=1 sh tools/mesa-host.sh "$MESA_OUT"
+      - name: Exercise the Valhall job encoder and the HakiOS driver interface
+        run: |
+          set -euo pipefail
+          cd "$GPU/mali-metal"
+          make -j"$(nproc)" ARCH=9 test 2>&1 | tee "$RUNNER_TEMP/tests.log" | tail -40
+      - name: Prepare the phone linker and SDK headers
+        run: |
+          set -euo pipefail
+          mkdir -p "$THEOS/toolchain"
+          cd "$THEOS"
+          curl -fsSL --retry 3 https://github.com/L1ghtmann/llvm-project/releases/download/test-210562a/iOSToolchain-x86_64.tar.xz -o tools.tar.xz
+          echo "a72a7a577e2fbe2838b6b5e9c72034fa7d114af96f0e1d4b016f18730ce4056e  tools.tar.xz" | sha256sum -c
+          tar -xJf tools.tar.xz -C toolchain
+          git init -q sdks
+          git -C sdks sparse-checkout init --cone
+          git -C sdks sparse-checkout set iPhoneOS16.5.sdk
+          git -C sdks remote add origin https://github.com/theos/sdks.git
+          git -C sdks config remote.origin.promisor true
+          git -C sdks config remote.origin.partialclonefilter blob:none
+          git -C sdks fetch --filter=blob:none --depth=1 origin 4e758fde09452752d94494591eba65624e4aa56e
+          git -C sdks checkout --detach FETCH_HEAD
+          test -x toolchain/linux/iphone/bin/ld
+          test -d sdks/iPhoneOS16.5.sdk
+      - name: Cross-compile the unmodified arm64e Metal bundle
+        run: |
+          set -euo pipefail
+          ln -s "$THEOS/toolchain/linux/iphone/bin/ld" "$XNUDEPS/host/bin/ld64"
+          cd "$GPU"
+          bash mk-mesa-ios.sh "$MESA_OUT"
+          bash mk-ios.sh "$MESA_OUT" "$RUNNER_TEMP/obj"
+          cd "$RUNNER_TEMP"
+          file obj/MaliMetal
+          python3 - <<'PY'
+          import struct
+          from pathlib import Path
+          blob = Path("obj/MaliMetal").read_bytes()
+          magic, arch, sub, kind = struct.unpack_from("<IIII", blob)
+          if (magic, arch, sub & 0xFFFFFF, kind) != (0xfeedfacf, 0x100000c, 2, 8):
+              raise SystemExit("Expected an arm64e MH_BUNDLE")
+          for item in (b'MaliMetal', b'MTLDevice', b'IOSurface'):
+              if item not in blob:
+                  raise SystemExit(f"Missing Metal interface {item!r}")
+          PY
+          mkdir graphics-test
+          cp obj/MaliMetal graphics-test/
+          cp driver/NOTICE.md graphics-test/
+          cp "$GPU/mali-metal"/{NOTICE,LICENSE} "$GPU/LICENSE.scion" graphics-test/
+          cp "$MESA_OUT/mesa-26.2.6/docs/license.rst" graphics-test/MESA.rst
+          tail -30 tests.log | cut -c1-200 > graphics-test/tests.txt
+          cd graphics-test
+          printf '%s\n' "Source https://github.com/blable3121/Jesvi-iOS/tree/$PIN/graphics/mali" \
+            'Unmodified arm64e link output for development. No Apple firmware.' \
+            'No phone validation. Do not flash or install.' > READ-ME-FIRST.txt
+          sha256sum MaliMetal > SHA256SUMS
+      - name: Report build errors
+        if: failure()
+        run: |
+          cd "$RUNNER_TEMP"
+          for file in mesa/ninja*.log mesa/meson*.log mesa/*/meson-logs/meson-log.txt tests.log; do
+            if [[ -f "$file" ]]; then tail -30 "$file" | cut -c1-260; fi
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: z3s-MaliMetal-link-test-NOT-FLASHABLE-${{ github.run_id }}
+          path: ${{ runner.temp }}/graphics-test/
+          retention-days: 14
+          if-no-files-found: error
