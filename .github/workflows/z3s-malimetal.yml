@@ -17,17 +17,21 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      THEOS: ${{ runner.temp }}/theos
-      XNUDEPS: ${{ runner.temp }}/cross
       XNU_CLANG_DIR: /usr/lib/llvm-20/bin
-      MESA_OUT: ${{ runner.temp }}/mesa
-      MESA_TARBALL: ${{ runner.temp }}/mesa-26.2.6.tar.xz
-      GPU: ${{ runner.temp }}/driver/graphics/mali
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Set up temporary build paths
+        run: |
+          {
+            echo "THEOS=$RUNNER_TEMP/theos"
+            echo "XNUDEPS=$RUNNER_TEMP/cross"
+            echo "MESA_OUT=$RUNNER_TEMP/mesa"
+            echo "MESA_TARBALL=$RUNNER_TEMP/mesa-26.2.6.tar.xz"
+            echo "GPU=$RUNNER_TEMP/driver/graphics/mali"
+          } >> "$GITHUB_ENV"
       - name: Fetch the same Mali source and kernel interface as the kernel job
         run: |
           set -euo pipefail
