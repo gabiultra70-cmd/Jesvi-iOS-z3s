@@ -63,7 +63,8 @@ jobs:
         run: |
           set -euo pipefail
           cd "$GPU/mali-metal"
-          make ARCH=9 abi
+          # The stand-alone ABI rule bypasses the Makefile's target CFLAGS.
+          make ARCH=9 CC='cc -DPAN_ARCH=9' abi
           MESA_OFFLINE=1 sh tools/mesa-host.sh "$MESA_OUT"
       - name: Exercise the Valhall job encoder and the HakiOS driver interface
         run: |
