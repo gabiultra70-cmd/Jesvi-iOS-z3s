@@ -116,11 +116,13 @@ def drivers(dest, arm=False):
     for name in TESTS:
         binary = dest / name
         tables = "fixtures" if name == "backlight_driver_test" else "generated"
-        subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Wno-unknown-pragmas",
+        compile_test = [*cc, "-std=gnu11", "-Wall", "-Wextra", "-Wno-unknown-pragmas",
                         "-Wno-unused-parameter", "-pthread", "-Iworkbench", "-Iworkbench/fakekernel",
                         "-Idrivers", "-Iinclude", "-I" + tables, "-Iarch/arm64/boot",
-                        "workbench/fakekernel/fakekernel.c", f"workbench/{name}.c", "-o", binary],
-                       cwd=dest, check=True)
+                        "workbench/fakekernel/fakekernel.c", f"workbench/{name}.c", "-o", binary]
+        if subprocess.run(compile_test, cwd=dest).returncode:
+            failed.append(f"{name} did not compile")
+            continue
         execute = (["qemu-aarch64"] if arm else []) + [str(binary)]
         scenarios = subprocess.check_output(execute, cwd=dest, text=True, env=env, timeout=30).split()
         if not scenarios or len(scenarios) != len(set(scenarios)):
@@ -136,7 +138,7 @@ def drivers(dest, arm=False):
     required = {"z3s_domains", "z3s_thermal", "z3s_scanout", "z3s_power", "z3s_touch_rest",
                 "z3s_idle_deadline", "the_keys", "power_goes_and_comes"}
     if not required <= names:
-        raise ValueError(f"missing driver scenarios: {sorted(required - names)}")
+        failed.append(f"missing driver scenarios: {sorted(required - names)}")
     if failed:
         raise RuntimeError("Driver scenarios failed:\n" + "\n".join(failed))
     print(f"PASS {total} driver scenarios on {'ARM64 QEMU' if arm else 'host ASan/UBSan'}", flush=True)

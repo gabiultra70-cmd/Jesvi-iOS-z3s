@@ -79,7 +79,7 @@ index e080345..e8d0798 100644
  		} else {
  			hakios_say("touch: this board's Samsung touch screen has no driver in this kernel (CONFIG_TOUCH_SEC_TS)\n");
 diff --git a/drivers/board/exynos_clock.c b/drivers/board/exynos_clock.c
-index 09ffdb5..4444262 100644
+index 09ffdb5..80ac4d1 100644
 --- a/drivers/board/exynos_clock.c
 +++ b/drivers/board/exynos_clock.c
 @@ -115,4 +115,5 @@ static uint32_t limit_chip = 100;       /* ... by the chip's own heat alone */
@@ -105,7 +105,17 @@ index 09ffdb5..4444262 100644
 +	    limit < limit_chip && burst_left > (burst ? 0 : 100u * 5);
  }
 
-@@ -966,4 +972,10 @@ hakios_exynos_clock_init(void)
+@@ -847,4 +853,9 @@ hakios_exynos_clock_frame(bool begun)
+ 	uint32_t alone = os_atomic_load(&frames_alone, relaxed);
+
++	/* A compositor update behind a black window must not keep the CPU
++	 * in interactive mode. Button and touch hints still wake it directly. */
++	if (z3s_clocks && !hakios_backlight_display_on()) {
++		return;
++	}
+ 	if (!begun) {
+ 		const uint64_t now = mach_absolute_time(), was = os_atomic_xchg(&framed_at, now, relaxed);
+@@ -966,4 +977,10 @@ hakios_exynos_clock_init(void)
  	PE_parse_boot_argn("system_cache", &with_cache, sizeof(with_cache));
  	PE_parse_boot_argn("clocks_boost", &with_boost, sizeof(with_boost));
 +	z3s_clocks = board->name != NULL && strcmp(board->name, "z3s") == 0;
@@ -340,7 +350,7 @@ index 80d23b8..b74fd08 100644
  	dark = is && touch_rest != 0;
  	thread_wakeup((event_t)&wake);
 diff --git a/workbench/backlight_driver_test.c b/workbench/backlight_driver_test.c
-index 6d98518..8947a04 100644
+index 6d98518..081ca51 100644
 --- a/workbench/backlight_driver_test.c
 +++ b/workbench/backlight_driver_test.c
 @@ -930,5 +930,5 @@ static int link_says = 1;               /* 1: told, 0: not now, -1: another pane
@@ -350,7 +360,7 @@ index 6d98518..8947a04 100644
 +static _Atomic bool panel_told_dark, touch_told_dark;
  void
  hakios_touch_dark(bool dark)
-@@ -1027,4 +1027,24 @@ link_another_panel(void)
+@@ -1027,4 +1027,26 @@ link_another_panel(void)
  }
 
 +static void
@@ -365,27 +375,39 @@ index 6d98518..8947a04 100644
 +	for (int i = 0; i < 3; i++) {
 +		set("power", 0);
 +		WAIT_FOR(panel_told_dark && touch_told_dark, 2000);
-+		CHECK(panel_told_dark && touch_told_dark && hakios_backlight_dim() == 0, "dark");
++		CHECK(panel_told_dark && touch_told_dark && hakios_backlight_dim() == 0 &&
++		    !hakios_backlight_display_on(), "dark");
 +		set("power", 1);
 +		WAIT_FOR(hakios_backlight_dim() == 256, 2000);
-+		CHECK(!panel_told_dark && !touch_told_dark && hakios_backlight_dim() == 256, "awake");
++		CHECK(!panel_told_dark && !touch_told_dark && hakios_backlight_dim() == 256 &&
++		    hakios_backlight_display_on(), "awake");
 +	}
 +	CHECK(m.accesses == 0 && link_calls == 0, "no raw panel commands");
 +}
 +
  int
  main(int argc, char **argv)
-@@ -1045,4 +1065,5 @@ main(int argc, char **argv)
+@@ -1045,4 +1067,5 @@ main(int argc, char **argv)
  		{ "automatic_from_boot_arg", automatic_from_boot_arg }, { "soft_quiesce", soft_quiesce },
  		{ "link_panel", link_panel }, { "link_turned_back", link_turned_back }, { "link_another_panel", link_another_panel },
 +		{ "z3s_power", z3s_power },
  	};
 
 diff --git a/workbench/exynos_clock_test.c b/workbench/exynos_clock_test.c
-index cb7bbc1..a29ed8c 100644
+index cb7bbc1..adcea44 100644
 --- a/workbench/exynos_clock_test.c
 +++ b/workbench/exynos_clock_test.c
-@@ -255,9 +255,22 @@ main(int argc, char **argv)
+@@ -42,4 +42,9 @@ static uint64_t first_cores, last_cores;
+ uint8_t cluster_id_to_pset_id[8] = { 5, 6 };
+ bool sched_cores_of_two_kinds;
++bool sched_nobody_waits;
++/* Display power is a variable input to this clock model, like the
++ * battery temperature above. The backlight suite drives the real sysctl. */
++static bool display = true;
++bool hakios_backlight_display_on(void) { return display; }
+ uint32_t sched_pulled_to_big;
+ void sched_perfcontrol_edge_cpu_rotation_bitmasks_set(uint32_t pset, uint64_t preferred, uint64_t avoided)
+@@ -255,9 +260,33 @@ main(int argc, char **argv)
  {
  	if (argc < 2) {
 -		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nbursts\nmemory_and_cache\nboost\nstill\n");
@@ -399,6 +421,17 @@ index cb7bbc1..a29ed8c 100644
 +		boot_args = "clocks=0 clocks_boost=1 clocks_max=100";
 +		hakios_exynos_clock_init();
 +		CHECK(z3s_clocks && !boost, "unexpected clock policy");
++		display = false;
++		moved_at = 0;
++		hakios_exynos_clock_frame(true);
++		hakios_exynos_clock_frame(false);
++		CHECK(moved_at == 0, "black frames renewed interactive mode");
++		hakios_exynos_clock_hint();
++		CHECK(moved_at != 0, "power button did not wake the governor");
++		moved_at = 0;
++		display = true;
++		hakios_exynos_clock_frame(true);
++		CHECK(moved_at != 0, "visible frame ignored");
 +		limit_by_heat(70, 44);
 +		burst_look(100, true, 10, 44);
 +		CHECK(!burst && allowed(&clocks[2]) == 60, "battery limit on CPU: %u", allowed(&clocks[2]));
