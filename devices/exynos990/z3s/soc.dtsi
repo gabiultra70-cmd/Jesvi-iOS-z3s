@@ -1,0 +1,27 @@
+/dts-v1/;
+
+// Exynos 990 (S5E9830). The SM-G988B DTB provides GIC, CPU affinity,
+// timer, UFS, PMU and watchdog. The peripheral window and watchdog
+// clock block follow the shared SoC map in the upstream Exynos guide.
+/ {
+	name = "exynos990";
+	description = "Samsung Exynos 990 (4 Cortex-A55, 2 Cortex-A76, 2 Mongoose M5)";
+	platform {
+		io-base = <0x02000000>;
+		io-size = <0x19000000>;
+		gic-version = <2>;
+		gic-dist = <0x10101000>;
+		gic-redist = <0x10102000>;
+		ufs = <0x13100000>;
+		ufs-exynos;
+		exynos-pmu = <0x15860000>;
+		exynos-watchdog = <0x10050000>;
+		exynos-watchdog-cmu = <0x10020000>;
+		counter-hz = <26000000>;
+		psci = "smc";
+		cores = <8>;
+		core-shift = <0>;
+		core-ids = <0 1 2 3 4 5 0x100 0x101>;
+		small-cores = <0x0f>;
+	};
+};

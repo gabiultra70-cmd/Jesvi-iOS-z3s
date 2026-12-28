@@ -93,6 +93,10 @@ func recoveryModel(get func(string) string) string {
 }
 
 func verifyIdentity(c Config, model, bootloader, product, soc, locked, state string) error {
+	if c.Device == "z3s" && (strings.TrimSuffix(model, "/DS") != "SM-G988B" ||
+		!firmwareMatchesModel(model, bootloader) || product != "z3s") {
+		return errors.New("this package requires SM-G988B firmware and z3s recovery")
+	}
 	if !(hasModel(c.Models, model) && hasModel(c.Bootloaders, bootloader)) && !regionalIdentity(c, model, bootloader) {
 		return fmt.Errorf("exact model/bootloader mismatch: model=%q bootloader=%q", model, bootloader)
 	}

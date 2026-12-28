@@ -8,6 +8,8 @@
   "display": {
     "native_width": 1440,
     "native_height": 3200,
+    "framebuffer_base": "0xf1000000",
+    "stride_bytes": 5760,
     "render_width": 1080,
     "render_height": 2400,
     "default_refresh_hz": 60,
@@ -17,7 +19,23 @@
   },
   "gpu": {
     "model": "Mali-G77",
-    "shader_cores": 11
+    "id": "0x90800011",
+    "shader_cores": 11,
+    "shader_mask": "0x670077",
+    "address_spaces": "0xff",
+    "job_slots": "0x7"
+  },
+  "keys": {
+    "power": "gpa2-4",
+    "volume_up": "gpa0-3",
+    "volume_down": "gpa0-4"
+  },
+  "touch": {
+    "controller": "sec_ts",
+    "i2c_bus": 15,
+    "address": 72,
+    "coordinates": [4096, 4096],
+    "irq_gpio": "gpa1-0"
   },
   "partition_block_bytes": 4096,
   "partition_ranges": {
@@ -42,6 +60,7 @@
   "spen": false,
   "camera_profile": null,
   "laser_af_profile": null,
-  "android_super_layout_source": "The existing android.json inherits S20+ logical-partition metadata. The v2 log confirms physical sizes, but cannot verify that Android map after iOS replaces super.",
+  "android_super_layout_source": "The two SM-G988B Android LP templates in android.json agree on geometry. Their extents differ. No stock or live Android dump was available.",
+  "up_param_verified": false,
   "ios27_hardware_tested": false
 }

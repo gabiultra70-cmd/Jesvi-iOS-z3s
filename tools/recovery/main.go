@@ -111,10 +111,21 @@ func run() error {
 	} else if len(b.Config.Models) > 0 {
 		headerModel = b.Config.Models[0]
 	}
-	ui.header("iOS 16.5 for the "+headerName, releaseVersion(), headerModel)
+	title := "iOS 16.5 for the " + headerName
+	if b.Config.Action == "restore" {
+		title = "Android Restore for the " + headerName
+		if !b.Config.AllowWrites {
+			title = "Restore check for the " + headerName
+		}
+	}
+	ui.header(title, releaseVersion(), headerModel)
 	if b.Config.Action == "restore" {
 		ui.steps = 6
-		log("Jesvi-iOS-Restore: back to Android.")
+		if b.Config.AllowWrites {
+			log("Jesvi-iOS-Restore: back to Android.")
+		} else {
+			log("PREFLIGHT ONLY: checking hardware and Android layout. No partition writes.")
+		}
 	} else {
 		log("Package OK. Uses the existing partitions; the partition table is not changed.")
 	}
@@ -136,13 +147,11 @@ func run() error {
 		}
 	}
 	if b.Config.Action == "restore" {
-		head, e := d.readHead("super", lpRegion)
+		_, source, e := restoreMap(b.Config, d.readSuper)
 		if e != nil {
 			return e
 		}
-		if _, e = restoreState(head); e != nil {
-			return e
-		}
+		log("Android layout check: " + source)
 	}
 	held, e := d.plan()
 	if e != nil {

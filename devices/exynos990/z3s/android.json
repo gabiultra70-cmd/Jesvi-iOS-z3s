@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "source": "copied from y2s (SM-G986B stock LP metadata): ExtremeROM target/z3s builds the S20 Ultra with the same super size 9437184000 and group_basic 9432989696; re-measure from a z3s lpdump when a tester reports",
+  "source": "SM-G988B ArtisanROM 4.0.2 and ColorOS 16/17 unsparse_super_empty.img. Both LP layouts match these fields. The v2 USB log confirms physical super size. Live Android LP metadata is unavailable.",
   "android_stash_offset": 9435086848,
   "android_super": {
     "metadata_max_size": 65536,

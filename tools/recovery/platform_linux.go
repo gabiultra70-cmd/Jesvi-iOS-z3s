@@ -26,6 +26,8 @@ type partition struct {
 	Read           *os.File
 }
 type linuxDevice struct {
+	device     string
+	z3sParent  string
 	dataLocked bool
 	parts      map[string]partition
 	writes     map[string]*os.File
@@ -85,7 +87,7 @@ func openRecovery(c Config, archive *os.File, log func(string)) (*linuxDevice, e
 		lock.Close()
 		return nil, errors.New("another installer owns storage")
 	}
-	d := &linuxDevice{parts: make(map[string]partition), writes: make(map[string]*os.File), lock: lock, archive: archive,
+	d := &linuxDevice{device: c.Device, parts: make(map[string]partition), writes: make(map[string]*os.File), lock: lock, archive: archive,
 		sibling: siblingOnly(c, recoveryModel(prop))}
 	good := false
 	defer func() {
@@ -121,7 +123,7 @@ func openRecovery(c Config, archive *os.File, log func(string)) (*linuxDevice, e
 		if e != nil {
 			return nil, e
 		}
-		p, e := inspectNode(file, real, name, size)
+		p, e := d.inspectNode(file, real, name, size)
 		if e != nil {
 			file.Close()
 			return nil, e
@@ -149,7 +151,7 @@ func openNode(path string, flags int) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(fd), path), nil
 }
-func inspectNode(f *os.File, path, name string, size int64) (partition, error) {
+func (d *linuxDevice) inspectNode(f *os.File, path, name string, size int64) (partition, error) {
 	st, e := f.Stat()
 	if e != nil {
 		return partition{}, e
@@ -180,6 +182,18 @@ func inspectNode(f *os.File, path, name string, size int64) (partition, error) {
 	}
 	if !found {
 		return partition{}, fmt.Errorf("%s partition label does not match kernel evidence", name)
+	}
+	if d.device == "z3s" {
+		parent, err := z3sDisk(sys, name, bytes)
+		if err != nil {
+			return partition{}, err
+		}
+		if parent != "" {
+			if d.z3sParent != "" && d.z3sParent != parent {
+				return partition{}, errors.New("z3s partitions are on different disks")
+			}
+			d.z3sParent = parent
+		}
 	}
 	return partition{Path: path, Identity: id, Rdev: dev, Size: size}, nil
 }
@@ -230,7 +244,7 @@ func (d *linuxDevice) OpenWritable(name string) (Target, error) {
 	if e != nil {
 		return nil, e
 	}
-	q, e := inspectNode(f, p.Path, name, p.Size)
+	q, e := d.inspectNode(f, p.Path, name, p.Size)
 	if e != nil || q.Rdev != p.Rdev {
 		f.Close()
 		return nil, errors.New("exclusive target open/identity verification failed")
@@ -245,7 +259,7 @@ func (d *linuxDevice) CheckData() error {
 		if e != nil {
 			return e
 		}
-		checked, e := inspectNode(f, p.Path, "userdata", p.Size)
+		checked, e := d.inspectNode(f, p.Path, "userdata", p.Size)
 		if e != nil || checked.Rdev != p.Rdev {
 			f.Close()
 			return errors.New("userdata read-only lock/identity verification failed")
@@ -484,6 +498,6 @@ func (d *linuxDevice) release(log func(string)) error {
 	}
 	return nil
 }
-func (d *linuxDevice) readHead(name string, n int) ([]byte, error) {
-	return readRange(d.parts[name].Read, 0, n)
+func (d *linuxDevice) readSuper(offset int64, n int) ([]byte, error) {
+	return readRange(d.parts["super"].Read, offset, n)
 }

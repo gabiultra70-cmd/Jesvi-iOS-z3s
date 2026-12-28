@@ -1,7 +1,7 @@
-name: S20 Ultra hardware and recovery review
+name: S20 Ultra board and recovery checks
 on:
   push:
-    branches: [codex/z3s-ios27-hardware-review]
+    branches: [codex/z3s-ios27-hardware-review, codex/z3s-exynos990-board]
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,6 +9,48 @@ concurrency:
   group: z3s-hardware-review-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  drivers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [host, arm64]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Fetch the pinned public hardware sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out/board
+          ref="$RUNNER_TEMP/exynos990"
+          revision="$(python3 -c 'from tools.z3s.upstream import REVISION; print(REVISION)')"
+          git init -q "$ref"
+          git -C "$ref" remote add origin https://github.com/blable3121/iOS-c2s.git
+          git -C "$ref" fetch -q --no-tags --depth=1 --filter=blob:none origin "$revision"
+          test "$(git -C "$ref" rev-parse FETCH_HEAD)" = "$revision"
+          echo "$revision" > out/board/upstream.txt
+      - name: Install ARM64 user-mode emulator and cross compiler
+        if: matrix.platform == 'arm64'
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      - name: Run board, firmware interface and driver tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          options=(--output out/board)
+          if [[ "${{ matrix.platform }}" == arm64 ]]; then options=(--arm64); fi
+          python3 -u tools/z3s/upstream.py "$RUNNER_TEMP/exynos990" "${options[@]}" 2>&1 | tee out/board/results.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: z3s-board-${{ matrix.platform }}-${{ github.run_id }}
+          path: out/board/
+          if-no-files-found: error
+          retention-days: 14
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -45,7 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           ./build.sh release --set TARGETS=z3s --set OUTPUTS=restore --set WRITES=false \
-            --set VERSION=2.0.0-hardware-review --set OUT=dist/z3s-review 2>&1 | tee out/review/package.txt
+            --set OUT=dist/z3s-review 2>&1 | tee out/review/package.txt
           python3 tools/release/restore_audit.py dist/z3s-review | tee out/review/restore-audit.txt
           python3 - <<'PY'
           import json, pathlib, sys, zipfile

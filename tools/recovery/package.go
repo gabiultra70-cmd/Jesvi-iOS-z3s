@@ -83,6 +83,11 @@ func checkConfig(c Config) error {
 	if c.Schema != 2 || !deviceName.MatchString(c.Device) || c.InstallerValidated {
 		return errors.New("unsupported installer configuration")
 	}
+	if c.Device == "z3s" {
+		if err := checkZ3SConfig(c); err != nil {
+			return err
+		}
+	}
 	switch c.Action {
 	case "install":
 		if c.Mode != "choose" && c.Mode != "fresh" && c.Mode != "update" {

@@ -1,0 +1,38 @@
+/dts-v1/;
+
+// SM-G988B 12 GB / 128 GB. Keep the firmware panel timings. The DPP
+// scales 1080 x 2400 frames to the native 1440 x 3200 scanout at 60 Hz.
+/ {
+	name = "z3s";
+	description = "Samsung Galaxy S20 Ultra 5G (SM-G988B)";
+	soc = "exynos990";
+	features = <>;
+
+	backlight {
+		type = "soft";
+	};
+
+	// No disk log or writable storage declaration. A framebuffer address
+	// alone cannot identify the phone. Check the GOP mode separately.
+	loader {
+		fb-base = <0xF1000000>;
+	};
+
+	uefi {
+		fd-base = <0xE8000000>;
+		fd-size = <0x200000>;
+		header-version = <2>;
+		samsung;
+	};
+
+	boot {
+		fastboot-product = "xnuloader";
+		cpus = <1>;
+		bootargs = "fbwidth=1080", "fbheight=2400", "fb_hz=60", "panel_hz=60",
+			   "mali=1", "mali_idle_ms=100", "buttons=1", "backlight=2",
+			   "touchscreen=1", "touch_scan=0",
+			   "touch_rest=1", "touch_tap=0", "scan_still=12",
+			   "ufs=0", "ufs_write=0", "fuel=0", "charge=0", "clocks_boost=0",
+			   "domains=0", "links=0", "rests=0", "modem_low=0";
+	};
+};

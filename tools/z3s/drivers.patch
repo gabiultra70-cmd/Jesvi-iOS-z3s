@@ -1,0 +1,582 @@
+diff --git a/drivers/board/Kconfig b/drivers/board/Kconfig
+index ac63467..5d731dc 100644
+--- a/drivers/board/Kconfig
++++ b/drivers/board/Kconfig
+@@ -205,8 +205,12 @@ config QCOM_SCMI_PERF
+ 	  and doorbell (board/scmi_perf.c, scmi_perf=), given back at the run's end.
+
++config EXYNOS_Z3S
++	bool "Samsung Galaxy S20 Ultra SM-G988B"
++	default n
++
+ config BACKLIGHT
+ 	bool "The panel's light: DCS through the DSI controller, or in software"
+ 	default y
+-	select QCOM_GCC
++	select QCOM_GCC if !EXYNOS_Z3S
+ 	help
+ 	  The brightness Darwin asks for, sent to the panel as its 0x51 through the DSI controller the firmware left
+@@ -260,4 +264,9 @@ config TOUCH_SEC_TS
+ 	  (board/sec_ts.c, touchscreen=1).
+
++config EXYNOS_PEN
++	bool "Separate Exynos pen digitizer"
++	default y
++	depends on TOUCH_SEC_TS && !EXYNOS_Z3S
++
+ config ADRENO_A6XX
+ 	bool "Adreno 6xx GPU (A660 family): started, and Metal's device for Darwin"
+diff --git a/drivers/board/backlight.c b/drivers/board/backlight.c
+index 56626af..7ab0a81 100644
+--- a/drivers/board/backlight.c
++++ b/drivers/board/backlight.c
+@@ -166,4 +166,8 @@ bl_choose(void)
+ 		profile.little_endian = value != 0;
+ 	}
++	if (profile.board != NULL && strcmp(profile.board, "z3s") == 0) {
++		/* Brightness is a window alpha. Do not select a raw panel link. */
++		profile.backend = BL_SOFT;
++	}
+ 	if (mode == 0) {
+ 		profile.backend = BL_NONE;
+@@ -550,4 +554,11 @@ apply(uint32_t level)
+  * False, as apply()'s, when the panel could not be told.
+  */
++static bool
++notify_display_power(void)
++{
++	return profile.backend == BL_LINK || (profile.backend == BL_SOFT &&
++	    profile.board != NULL && strcmp(profile.board, "z3s") == 0);
++}
++
+ static bool
+ apply_dark(void)
+@@ -568,5 +579,5 @@ apply_dark(void)
+ 		shade = 0;
+ 		darken();
+-		if (profile.backend == BL_LINK) {
++		if (notify_display_power()) {
+ 			hakios_touch_dark(true);
+ 			hakios_exynos_panel_dark(true);
+@@ -608,5 +619,5 @@ bl_thread(__unused void *argument, __unused wait_result_t result)
+ 				shade = shade > step ? shade - step : 0;
+ 			} else {
+-				if (dark && profile.backend == BL_LINK) {
++				if (dark && notify_display_power()) {
+ 					hakios_touch_dark(false);
+ 					hakios_exynos_panel_dark(false);
+diff --git a/drivers/board/drivers.c b/drivers/board/drivers.c
+index e080345..e8d0798 100644
+--- a/drivers/board/drivers.c
++++ b/drivers/board/drivers.c
+@@ -63,5 +63,7 @@ touch_controller_init(void)
+ 		if (CONFIG_TOUCH_SEC_TS) {
+ 			hakios_sec_ts_init();
+-			hakios_pen_init();      /* pen=1: the Note's pen, a chip of its own behind the same glass */
++#if CONFIG_EXYNOS_PEN
++			hakios_pen_init();
++#endif
+ 		} else {
+ 			hakios_say("touch: this board's Samsung touch screen has no driver in this kernel (CONFIG_TOUCH_SEC_TS)\n");
+diff --git a/drivers/board/exynos_clock.c b/drivers/board/exynos_clock.c
+index 09ffdb5..4444262 100644
+--- a/drivers/board/exynos_clock.c
++++ b/drivers/board/exynos_clock.c
+@@ -115,4 +115,5 @@ static uint32_t limit_chip = 100;       /* ... by the chip's own heat alone */
+ static uint32_t speeds_at;              /* where the table of speeds is in the SRAM */
+ static bool burst;                      /* the battery's heat does not count just now (burst_look()) */
++static bool z3s_clocks;
+ static bool governing;
+ static uint64_t moved_at;
+@@ -559,4 +560,8 @@ allowed(const struct clock *c)
+ 		now = MIN(now, CALM_PERCENT);
+ 	}
++	if (z3s_clocks && limit < 100) {
++		/* Do not relax a thermal limit for the GPU or memory bus. */
++		return now;
++	}
+ 	return c->id == GPU ? MIN(now + 30, 100u) : c->id == MEMORY && now >= 70 ? 100 : now;
+ }
+@@ -574,5 +579,6 @@ burst_look(uint32_t busiest, bool moving, uint32_t passed_ms, int battery)
+ {
+ 	burst_left = burst ? burst_left - MIN(burst_left, 5 * passed_ms) : MIN(burst_left + passed_ms, BURST_MOST_MS * 5u);
+-	burst = moving && busiest >= 70 && battery < 46 && limit < limit_chip && burst_left > (burst ? 0 : 100u * 5);
++	burst = !z3s_clocks && moving && busiest >= 70 && battery < 46 &&
++	    limit < limit_chip && burst_left > (burst ? 0 : 100u * 5);
+ }
+
+@@ -966,4 +972,10 @@ hakios_exynos_clock_init(void)
+ 	PE_parse_boot_argn("system_cache", &with_cache, sizeof(with_cache));
+ 	PE_parse_boot_argn("clocks_boost", &with_boost, sizeof(with_boost));
++	z3s_clocks = board->name != NULL && strcmp(board->name, "z3s") == 0;
++	if (z3s_clocks) {
++		/* Use advertised speeds only. No changes to voltage or boost tables. */
++		with_boost = 0;
++		percent = MIN(percent, 85u);
++	}
+ 	percent = MAX(MIN(percent, 100u), 30u);
+ 	sram = ml_io_map(SRAM, SRAM_BYTES);
+diff --git a/drivers/board/exynos_cores.c b/drivers/board/exynos_cores.c
+index 3ee35c9..f59a660 100644
+--- a/drivers/board/exynos_cores.c
++++ b/drivers/board/exynos_cores.c
+@@ -381,4 +381,9 @@ hakios_exynos_cores_init(void)
+ 	}
+ 	__atomic_store_n(&psci_smp_core_power, core_power, __ATOMIC_RELEASE);
++	if (board->name != NULL && strcmp(board->name, "z3s") == 0) {
++		/* Preserve the firmware's peripheral clock, link and modem state. */
++		rests = 0;
++		return;
++	}
+ 	(void)PE_parse_boot_argn("rests", &rests, sizeof(rests));
+ 	hakios_exynos_rests(~0u);
+diff --git a/drivers/board/exynos_dpp.c b/drivers/board/exynos_dpp.c
+index f7f8720..39b02e0 100644
+--- a/drivers/board/exynos_dpp.c
++++ b/drivers/board/exynos_dpp.c
+@@ -154,4 +154,6 @@ static uint32_t light_found, light_sent;                /* the panel's number fo
+ static uint32_t still_frames = STILL_FRAMES, sent_again;        /* (the trigger's lock is over the second) */
+ static uint64_t shown_phys;
++static bool z3s_display;
++static volatile bool panel_dark;
+
+ /*
+@@ -178,5 +180,11 @@ trigger(uint32_t shut, uint32_t open, bool sent)
+ 		__builtin_arm_yield();
+ 	}
+-	if (sent && ++sent_again >= still_frames && still_frames != 0 && (shown_phys != firmware || shown_light == 0)) {
++	/* A software fade can finish before the last black frame reaches the
++	 * panel. Require two completed transfers and the window update ACK. */
++	if (sent && z3s_display && panel_dark && shown_light == 0 &&
++	    (rd(decon + UPDATE_REQ) & (UPDATE_GLOBAL | 1u << window)) != 0) {
++		sent_again = 0;
++	} else if (sent && ++sent_again >= (z3s_display && panel_dark && shown_light == 0 ? 2u : still_frames) &&
++	    still_frames != 0 && (shown_phys != firmware || shown_light == 0)) {
+ 		shut |= SHUT_STILL;
+ 	} else if ((open & SHUT_STILL) != 0) {
+@@ -263,5 +271,12 @@ hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
+ 		return false;
+ 	}
++	const bool z3s = board->name != NULL && strcmp(board->name, "z3s") == 0;
++	if (z3s && (framebuffer != 0xf1000000ull || width != 1440 || height != 3200)) {
++		return false;
++	}
+ 	decon = ml_io_map(DECON, DECON_SIZE);
++	if (decon == 0) {
++		return false;
++	}
+ 	on = rd(decon + DATA_PATH_0);
+ 	channels = rd(decon + DATA_PATH_1);
+@@ -274,4 +289,7 @@ hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
+ 		}
+ 		from = ml_io_map(FETCH(firmware_channel), 0x1000);
++		if (from == 0) {
++			return false;
++		}
+ 		hakios_say("scan: window %u, %x to %x, from channel %u: %x at %x, format %x; trigger %x, alpha %x %x\n", window,
+ 		    rd(decon + WIN_START(window)), rd(decon + WIN_END(window)), firmware_channel, rd(from + F_IMG_SIZE), rd(from + F_BASE),
+@@ -289,10 +307,18 @@ hakios_exynos_scan_start(uint64_t framebuffer, uint32_t width, uint32_t height)
+ 		return false;
+ 	}
++	if (z3s && (firmware_channel != 0 || rd(decon + WIN_START(window)) != 0 ||
++	    rd(decon + WIN_END(window)) != size(width - 1, height - 1))) {
++		return false;
++	}
++	fetch = ml_io_map(FETCH(SCALER), 0x1000);
++	scale = ml_io_map(SCALE(SCALER), 0x1000);
++	if (fetch == 0 || scale == 0) {
++		return false;
++	}
++	z3s_display = z3s;
+ 	firmware = framebuffer;
+ 	panel_w = firmware_w = width;
+ 	panel_h = firmware_h = height;
+ 	fast = false;
+-	fetch = ml_io_map(FETCH(SCALER), 0x1000);
+-	scale = ml_io_map(SCALE(SCALER), 0x1000);
+ 	/* no interrupt of theirs is wanted, what they say is read: masked, but on, or they would not say it */
+ 	wr(fetch + F_IRQ, F_IRQ_SEEN | F_IRQ_MASKS | 1);
+@@ -463,4 +489,7 @@ hakios_exynos_refresh_start(void)
+ 		return true;
+ 	}
++	if (board != NULL && board->name != NULL && strcmp(board->name, "z3s") == 0 && !z3s_display) {
++		return false;
++	}
+ 	if (board == NULL || strcmp(board->soc, "exynos990") != 0) {
+ 		return false;
+@@ -621,5 +650,4 @@ light_send(uint32_t number)
+ #define PANEL_ASLEEP_LEAST_MS   120             /* (before it may be woken) */
+ static const uint8_t panel_off[] = { 1, 0x28, 0 }, panel_in[] = { 1, 0x10, 0 }, panel_out[] = { 1, 0x11, 0 }, panel_on[] = { 1, 0x29, 0 };
+-static volatile bool panel_dark;
+ static bool panel_asleep;
+ static uint64_t panel_slept;
+@@ -690,4 +718,11 @@ hakios_exynos_panel_dark(bool dark)
+ 		return;
+ 	}
++	if (z3s_display) {
++		/* Keep the firmware panel timings. Wake scanout before fading in. */
++		if (!dark) {
++			trigger(0, SHUT_STILL, false);
++		}
++		return;
++	}
+ 	if (dark) {
+ 		panel_rest_soon();
+@@ -705,4 +740,7 @@ hakios_exynos_panel_light(uint32_t number)
+ 	bool done = false;
+
++	if (z3s_display) {
++		return -1;
++	}
+ 	number = number > PANEL_LIGHT_MOST ? PANEL_LIGHT_MOST : number;
+ 	if (firmware == 0 || !link_take()) {
+@@ -757,5 +795,5 @@ hakios_exynos_scan_fast(void)
+ 	bool done;
+
+-	if (firmware == 0 || !link_take()) {
++	if (firmware == 0 || z3s_display || !link_take()) {
+ 		return false;
+ 	}
+@@ -854,4 +892,13 @@ void
+ hakios_exynos_scan_show(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride, uint32_t light)
+ {
++	if (z3s_display) {
++		const bool native = width == 1440 && height == 3200;
++		const bool scaled = width == 1080 && height == 2400;
++		if ((!native && !scaled) || phys == 0 || (phys & 3) != 0 || light > 255 ||
++		    (stride & 3) != 0 || stride < width * 4 || stride / 4 >= (1u << 16) ||
++		    (phys == firmware && (!native || stride != 5760))) {
++			return;
++		}
++	}
+ 	/* (its own channel cannot scale; the scaler's sees it at the same address, by the table or without) */
+ 	const bool own = phys == firmware && !fast;
+diff --git a/drivers/board/mali.c b/drivers/board/mali.c
+index 2754285..e0d1210 100644
+--- a/drivers/board/mali.c
++++ b/drivers/board/mali.c
+@@ -43,4 +43,5 @@
+
+ #include "cache.h"
++#include "kconfig.h"
+ #include "kernel.h"
+ #include "log.h"
+@@ -1252,4 +1253,12 @@ say_standstill(void)
+ }
+
++/* A wake with no queued jobs must not start another full idle period.
++ * Round a partial millisecond up. A zero sleep means no timer at all. */
++static uint32_t
++idle_remaining_ms(uint64_t elapsed_us, uint32_t period_ms)
++{
++	return elapsed_us >= period_ms * 1000ull ? 0 : period_ms - (uint32_t)(elapsed_us / 1000);
++}
++
+ static void
+ mali_loop(void)
+@@ -1257,4 +1266,5 @@ mali_loop(void)
+ 	for (;;) {
+ 		bool busy, turn_on, turn_off, trouble, still = false;
++		uint32_t wait_ms;
+ 		boolean_t was = hold();
+
+@@ -1267,5 +1277,6 @@ mali_loop(void)
+ 		trouble = on && stuck;
+ 		turn_on = !on && !lost && busy;
+-		turn_off = on && !busy && idle_ms != 0 && now_us() - quiet_since >= idle_ms * 1000ull;
++		wait_ms = !on ? 0 : busy ? LOOK_MS : idle_remaining_ms(now_us() - quiet_since, idle_ms);
++		turn_off = on && !busy && idle_ms != 0 && wait_ms == 0;
+ 		resting = !busy;
+ 		let_go(was);
+@@ -1283,5 +1294,5 @@ mali_loop(void)
+ 			(void)power_off();
+ 		} else {
+-			sleep_until_kicked(on && busy ? LOOK_MS : on && idle_ms != 0 ? idle_ms : 0);
++			sleep_until_kicked(wait_ms);
+ 		}
+ 	}
+@@ -1503,9 +1514,16 @@ bring_up(void)
+ 	sysreg = ml_io_map(SYSREG_G3D, 0x1000);
+ 	gpu = ml_io_map(GPU, GPU_SIZE);
+-	if (pmu == 0 || cmu_top == 0 || cmu_g3d == 0 || gpu == 0 || !domain_cycle() || !reset()) {
++	if (pmu == 0 || cmu_top == 0 || cmu_g3d == 0 || sysreg == 0 || gpu == 0 || !domain_cycle() || !reset()) {
+ 		hakios_say("mali: no power, or no answer to a reset\n");
+ 		return false;
+ 	}
+ 	read_chip();
++#if CONFIG_EXYNOS_Z3S
++	if (chip.gpu_id != 0x90800011 || chip.shader_present != 0x670077 ||
++	    chip.l2_present != 1 || chip.tiler_present != 1 || space_mask != 0xff) {
++		hakios_say("mali: unexpected SM-G988B GPU topology, stopping before accepting jobs\n");
++		return false;
++	}
++#endif
+ 	{
+ 		uint32_t pll = rd(cmu_top + PLL_G3D_CON3), p = pll >> 8 & 0x3f;
+diff --git a/drivers/board/sec_ts.c b/drivers/board/sec_ts.c
+index 80d23b8..b74fd08 100644
+--- a/drivers/board/sec_ts.c
++++ b/drivers/board/sec_ts.c
+@@ -31,4 +31,5 @@
+
+ #include "board.h"
++#include "kconfig.h"
+ #include "kernel.h"
+ #include "log.h"
+@@ -539,10 +540,14 @@ static bool resting;
+ static TUNABLE(uint32_t, touch_rest, "touch_rest", 1);
+ static TUNABLE(uint32_t, touch_tap, "touch_tap", 1);
+-extern void hakios_pen_dark(bool is);           /* board/exynos_pen.c */
++#if CONFIG_EXYNOS_PEN
++extern void hakios_pen_dark(bool is);
++#endif
+
+ void
+ hakios_touch_dark(bool is)
+ {
++#if CONFIG_EXYNOS_PEN
+ 	hakios_pen_dark(is);
++#endif
+ 	dark = is && touch_rest != 0;
+ 	thread_wakeup((event_t)&wake);
+diff --git a/workbench/backlight_driver_test.c b/workbench/backlight_driver_test.c
+index 6d98518..8947a04 100644
+--- a/workbench/backlight_driver_test.c
++++ b/workbench/backlight_driver_test.c
+@@ -930,5 +930,5 @@ static int link_says = 1;               /* 1: told, 0: not now, -1: another pane
+ static volatile uint32_t link_number, link_calls;
+
+-static bool panel_told_dark, touch_told_dark;
++static _Atomic bool panel_told_dark, touch_told_dark;
+ void
+ hakios_touch_dark(bool dark)
+@@ -1027,4 +1027,24 @@ link_another_panel(void)
+ }
+
++static void
++z3s_power(void)
++{
++	board = "z3s";
++	boot_args = "backlight=2 bl_level=1000 bl_backend=link";
++	hakios_backlight_set_redraw(redraw);
++	hakios_backlight_init();
++	CHECK(strcmp(get_string("backend"), "soft") == 0, "software brightness");
++	WAIT_FOR(hakios_backlight_dim() == 256, 1500);
++	for (int i = 0; i < 3; i++) {
++		set("power", 0);
++		WAIT_FOR(panel_told_dark && touch_told_dark, 2000);
++		CHECK(panel_told_dark && touch_told_dark && hakios_backlight_dim() == 0, "dark");
++		set("power", 1);
++		WAIT_FOR(hakios_backlight_dim() == 256, 2000);
++		CHECK(!panel_told_dark && !touch_told_dark && hakios_backlight_dim() == 256, "awake");
++	}
++	CHECK(m.accesses == 0 && link_calls == 0, "no raw panel commands");
++}
++
+ int
+ main(int argc, char **argv)
+@@ -1045,4 +1065,5 @@ main(int argc, char **argv)
+ 		{ "automatic_from_boot_arg", automatic_from_boot_arg }, { "soft_quiesce", soft_quiesce },
+ 		{ "link_panel", link_panel }, { "link_turned_back", link_turned_back }, { "link_another_panel", link_another_panel },
++		{ "z3s_power", z3s_power },
+ 	};
+
+diff --git a/workbench/exynos_clock_test.c b/workbench/exynos_clock_test.c
+index cb7bbc1..a29ed8c 100644
+--- a/workbench/exynos_clock_test.c
++++ b/workbench/exynos_clock_test.c
+@@ -255,9 +255,22 @@ main(int argc, char **argv)
+ {
+ 	if (argc < 2) {
+-		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nbursts\nmemory_and_cache\nboost\nstill\n");
++		printf("asks\nnot_as_expected\nspeeds\nby_load\nby_heat\nbursts\nmemory_and_cache\nboost\nstill\nz3s_thermal\n");
+ 		return 0;
+ 	}
+ 	ready();
+-	if (strcmp(argv[1], "asks") == 0) {
++	if (strcmp(argv[1], "z3s_thermal") == 0) {
++		phone.name = "z3s";
++		boot_args = "clocks=0 clocks_boost=1 clocks_max=100";
++		hakios_exynos_clock_init();
++		CHECK(z3s_clocks && !boost, "unexpected clock policy");
++		limit_by_heat(70, 44);
++		burst_look(100, true, 10, 44);
++		CHECK(!burst && allowed(&clocks[2]) == 60, "battery limit on CPU: %u", allowed(&clocks[2]));
++		CHECK(allowed(&clocks[3]) == 60, "battery limit on GPU: %u", allowed(&clocks[3]));
++		limit_by_heat(70, 47);
++		CHECK(allowed(&clocks[3]) == 40, "GPU while hot: %u", allowed(&clocks[3]));
++		limit_by_heat(0, 0);
++		CHECK(allowed(&clocks[3]) <= 60, "unknown temperature: %u", allowed(&clocks[3]));
++	} else if (strcmp(argv[1], "asks") == 0) {
+ 		for (uint32_t i = 0; i < 200; i++) {    /* (round the queue and through every number) */
+ 			CHECK(clock_set(BIG, 1222000 + i) && khz_of[BIG] == 1222000 + i, "%u: %u", i, khz_of[BIG]);
+diff --git a/workbench/exynos_cores_test.c b/workbench/exynos_cores_test.c
+index ecd92f1..73c8d73 100644
+--- a/workbench/exynos_cores_test.c
++++ b/workbench/exynos_cores_test.c
+@@ -94,5 +94,5 @@ main(int argc, char **argv __unused)
+
+ 	if (argc < 2) {
+-		printf("each_core_its_own\nparts_lose_their_power\nclocks_rest\nclocks_left_alone\n");
++		printf("each_core_its_own\nparts_lose_their_power\nclocks_rest\nclocks_left_alone\nz3s_domains\n");
+ 		return 0;
+ 	}
+@@ -105,4 +105,12 @@ main(int argc, char **argv __unused)
+ 	}
+ 	stubborn = ~0u;
++	if (strcmp(argv[1], "z3s_domains") == 0) {
++		phone.name = "z3s";
++		boot_args = "domains=1 links=3 rests=255 modem_low=1";
++		hakios_exynos_cores_init();
++		CHECK(psci_smp_core_power == core_power);
++		CHECK(goes == 0 && comes == 0 && rests == 0 && rests_changed == 0);
++		return failures != 0;
++	}
+ 	if (strcmp(argv[1], "parts_lose_their_power") == 0) {
+ 		alive[parts[0].at / 4] = alive[parts[0].at / 4 + 1] = 0;        /* (one is off as it is found) */
+diff --git a/workbench/exynos_dpp_test.c b/workbench/exynos_dpp_test.c
+index 83ee9b8..b1f319f 100644
+--- a/workbench/exynos_dpp_test.c
++++ b/workbench/exynos_dpp_test.c
+@@ -709,4 +709,62 @@ a_picture_that_stands(void)
+ }
+
++static void
++z3s_scanout(void)
++{
++	phone.name = "z3s";
++	CHECK(!hakios_exynos_refresh_start());
++	CHECK(!hakios_exynos_scan_start(FB, 1440, 3088));
++	CHECK(!hakios_exynos_scan_start(FB + 4096, 1440, 3200));
++	CHECK(!hakios_exynos_scan_start(FB, 1440, 3200));
++	*reg(FETCH(0) + F_IMG_SIZE) = size(1440, 3200);
++	CHECK(!hakios_exynos_scan_start(FB, 1440, 3200));
++	*reg(DECON + WIN_END(5)) = size(1439, 3199);
++	*reg(DECON + WIN_START(5)) = 1;
++	CHECK(!hakios_exynos_scan_start(FB, 1440, 3200));
++	*reg(DECON + WIN_START(5)) = 0;
++	CHECK(writes == 0);
++	memcpy(panel.id, "\x81\x21\x04", 3);
++	CHECK(hakios_exynos_scan_start(FB, 1440, 3200));
++	unsigned before = writes;
++	CHECK(!hakios_exynos_scan_fast() && hakios_exynos_panel_light(500) == -1);
++	hakios_exynos_scan_show(0xc0004000, 1080, 2316, 4352, 255);
++	hakios_exynos_scan_show(0xc0004000, 1080, 2400, 4316, 255);
++	hakios_exynos_scan_show(0xc0004000, 1080, 2400, 4323, 255);
++	hakios_exynos_scan_show(FB, 1080, 2400, 4352, 255);
++	hakios_exynos_scan_show(0, 1440, 3200, 5760, 255);
++	CHECK(writes == before);
++	hakios_exynos_scan_show(0xc0004000, 1080, 2400, 4352, 255);
++	CHECK(*reg(FETCH(5) + F_SRC_SIZE) == size(1088, 2400));
++	CHECK(*reg(FETCH(5) + F_IMG_SIZE) == size(1080, 2400));
++	CHECK(*reg(SCALE(5) + S_SCALED_SIZE) == size(1440, 3200));
++	CHECK(*reg(SCALE(5) + S_H_RATIO) == 786432);
++	CHECK(*reg(SCALE(5) + S_V_RATIO) == 786432);
++	CHECK(hakios_exynos_refresh_start());
++	passing = true;
++	the_time_goes(1000000000);
++	CHECK(refresh.count == STILL_FRAMES && *reg(DECON + TRIGGER) == 0x1011);
++	for (int i = 0; i < 3; i++) {
++		hakios_exynos_panel_dark(true);
++		hakios_exynos_scan_show(FB, 1440, 3200, 5760, 0);
++		before = refresh.count;
++		/* A completion for the previous frame is insufficient. */
++		trigger(0, 0, true);
++		trigger(0, 0, true);
++		CHECK(*reg(DECON + TRIGGER) == 0x1001);
++		the_time_goes(500000000);
++		CHECK(refresh.count == before + 2 && *reg(DECON + TRIGGER) == 0x1011);
++		CHECK(hakios_exynos_scan_taken() && !panel_asleep);
++		hakios_exynos_panel_dark(false);
++		CHECK(*reg(DECON + TRIGGER) == 0x1001);
++		hakios_exynos_scan_show(FB, 1440, 3200, 5760, 255);
++		before = refresh.count;
++		the_time_goes(500000000);
++		CHECK(refresh.count > before + STILL_FRAMES);
++	}
++	passing = false;
++	hakios_exynos_scan_stop();
++	CHECK(panel.packets == 0 && !flash.chosen && flash.got == 0);
++}
++
+ int
+ main(int argc, char **argv)
+@@ -718,4 +776,5 @@ main(int argc, char **argv)
+ 		{ "a_dead_link", a_dead_link }, { "the_panels_light", the_panels_light }, { "another_panels_light", another_panels_light },
+ 		{ "a_picture_that_stands", a_picture_that_stands },
++		{ "z3s_scanout", z3s_scanout },
+ 	};
+
+diff --git a/workbench/mali_driver_test.c b/workbench/mali_driver_test.c
+index 87c6973..6cc1e02 100644
+--- a/workbench/mali_driver_test.c
++++ b/workbench/mali_driver_test.c
+@@ -119,5 +119,5 @@ chip_reset(void)
+ 	bzero(moving, sizeof(moving));
+ 	settled = false;
+-	REG(GPU_ID) = 0x90800010;
++	REG(GPU_ID) = CONFIG_EXYNOS_Z3S ? 0x90800011 : 0x90800010;
+ 	REG(PRESENT(SHADERS)) = CORES;
+ 	REG(PRESENT(TILER)) = REG(PRESENT(L2)) = 1;
+@@ -1427,5 +1427,21 @@ stress(void)
+ }
+
++static void
++z3s_idle_deadline(void)
++{
++	CHECK(idle_remaining_ms(0, 100) == 100, "start");
++	CHECK(idle_remaining_ms(24020, 100) == 76, "early wake");
++	CHECK(idle_remaining_ms(99999, 100) == 1, "partial millisecond");
++	CHECK(idle_remaining_ms(100000, 100) == 0, "deadline");
++	CHECK(idle_remaining_ms(5000000000ull, 100) == 0, "long idle");
++	CHECK(idle_remaining_ms(100, 0) == 0, "timer disabled");
++	bring("mali=1 mali_idle_ms=100");
++	CHECK(chip.gpu_id == 0x90800011 && chip.shader_present == 0x670077, "SM-G988B GPU");
++	SOON(!powered, "GPU off at idle");
++	STAYS(!powered, "remains idle");
++}
++
+ static const struct { const char *name; void (*run)(void); } scenarios[] = {
++	{ "z3s_idle_deadline", z3s_idle_deadline },
+ 	{ "comes_up", comes_up }, { "not_asked_for", not_asked_for }, { "side_by_side", side_by_side },
+ 	{ "other_programs", other_programs }, { "on_the_panel", on_the_panel }, { "in_order", in_order },
+diff --git a/workbench/sec_ts_driver_test.c b/workbench/sec_ts_driver_test.c
+index 17eab0d..c1acce1 100644
+--- a/workbench/sec_ts_driver_test.c
++++ b/workbench/sec_ts_driver_test.c
+@@ -18,5 +18,7 @@ void hakios_touch_post(uint32_t type, uint32_t finger, uint32_t x, uint32_t y);
+ #include "board/sec_ts.c"
+
++#if CONFIG_EXYNOS_PEN
+ void hakios_pen_dark(__unused bool is) { }      /* (the pen's driver is not here) */
++#endif
+ uint32_t hakios_exynos_bank_busy, hakios_exynos_pins_busy;
+ boolean_t ml_set_interrupts_enabled(boolean_t enable) { (void)enable; return TRUE; }
+@@ -637,4 +639,21 @@ no_low_power_there(void)
+ }
+
++static void
++z3s_touch_rest(void)
++{
++	/* Workbench TUNABLEs are variables, populated at startup by XNU on hardware. */
++	touch_tap = 0;
++	touch_rest = 1;
++	comes_up("touchscreen=1 touch_scan=0");
++	for (int i = 0; i < 3; i++) {
++		hakios_touch_dark(true);
++		CHECK(within(8000, at_rest), "still scanning");
++		CHECK(!low_power && times_armed == 0, "unexpected gesture mode");
++		hakios_touch_dark(false);
++		usleep(300000);
++		a_touch();
++	}
++}
++
+ int
+ main(int argc, char **argv)
+@@ -648,4 +667,5 @@ main(int argc, char **argv)
+ 		{ "cut_off_in_a_transfer", cut_off_in_a_transfer }, { "double_tap_wakes", double_tap_wakes },
+ 		{ "no_low_power_there", no_low_power_there },
++		{ "z3s_touch_rest", z3s_touch_rest },
+ 	};
+

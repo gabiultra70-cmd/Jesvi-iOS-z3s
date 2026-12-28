@@ -31,6 +31,6 @@ func (*linuxDevice) plan() (releasePlan, error) {
 	return releasePlan{}, errors.New("no device backend on host")
 }
 func (*linuxDevice) release(func(string)) error { return errors.New("no device backend on host") }
-func (*linuxDevice) readHead(string, int) ([]byte, error) {
+func (*linuxDevice) readSuper(int64, int) ([]byte, error) {
 	return nil, errors.New("no device backend on host")
 }

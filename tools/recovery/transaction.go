@@ -248,9 +248,18 @@ func saveAndroidMap(b *Bundle, super Target, log func(string)) error {
 	if e != nil {
 		return e
 	}
-	if _, e = parseLP(head); e != nil {
+	layout, e := parseLP(head)
+	if e != nil {
+		if b.Config.Device == "z3s" && string(head[32:36]) != "NXSB" {
+			return fmt.Errorf("unrecognized z3s super layout: %w", e)
+		}
 		log("No Android partition map at the start of super (already iOS); keeping any saved copy")
 		return nil
+	}
+	if b.Config.Device == "z3s" {
+		if e := checkZ3SMap(layout, b.Config); e != nil {
+			return e
+		}
 	}
 	stash := encodeStash(head, capacities["super"])
 	if old, e := readRange(super, at, len(stash)); e == nil && bytes.Equal(old, stash) {
@@ -276,6 +285,55 @@ func restoreState(head []byte) (bool, error) {
 	return false, nil
 }
 
+// Use the same read-only plan before confirmation and after exclusive open.
+// In particular, do not treat an unreadable or damaged backup as missing.
+func restoreMap(c Config, read func(int64, int) ([]byte, error)) ([]byte, string, error) {
+	head, err := read(0, lpRegion)
+	if err != nil {
+		return nil, "", err
+	}
+	done, err := restoreState(head)
+	if err != nil {
+		return nil, "", err
+	}
+	if done {
+		if c.Device == "z3s" {
+			current, err := parseLP(head)
+			if err != nil {
+				return nil, "", err
+			}
+			if err = checkZ3SRestored(current, c); err != nil {
+				return nil, "", err
+			}
+		}
+		return nil, "Android map already present", nil
+	}
+	saved, err := read(c.StashOffset, 4096+lpRegion)
+	if err != nil && c.Device == "z3s" {
+		return nil, "", fmt.Errorf("read saved Android layout: %w", err)
+	}
+	size := c.Partitions["super"]
+	source := "profile layout (no saved map)"
+	m := c.AndroidSuper.metadata(size)
+	if err == nil && bytes.HasPrefix(saved, []byte(stashMagic)) {
+		if backup, decodeErr := decodeStash(saved, size); decodeErr == nil {
+			m, source = backup, "saved Android map"
+		} else if c.Device == "z3s" {
+			return nil, "", decodeErr
+		}
+	}
+	if c.Device == "z3s" {
+		if err := checkZ3SMap(m, c); err != nil {
+			return nil, "", err
+		}
+	}
+	region, err := m.emptied().withPlaceholders().encode()
+	if err != nil {
+		return nil, "", err
+	}
+	return append(region, make([]byte, lpRegion-len(region))...), source, nil
+}
+
 // restoreAndroid puts a valid, empty Android partition map back at the head of
 // super and clears the HFSX headers on userdata, so TWRP's Format Data and any
 // Android ROM ZIP work again. BOOT and recovery (TWRP, running now) are untouched.
@@ -294,35 +352,16 @@ func restoreAndroid(b *Bundle, device Device, log func(string)) error {
 	if e = device.CheckSafe(); e != nil {
 		return e
 	}
-	size := capacities["super"]
-	head, e := readRange(super, 0, lpRegion)
+	region, source, e := restoreMap(b.Config, func(offset int64, n int) ([]byte, error) {
+		return readRange(super, offset, n)
+	})
 	if e != nil {
 		return e
 	}
-	done, e := restoreState(head)
-	if e != nil {
-		return e
-	}
-	if done {
+	if region == nil {
 		log("Android partition map already restored; skipping super")
 	} else {
-		var m *lpMetadata
-		saved, e := readRange(super, b.Config.StashOffset, 4096+lpRegion)
-		if e == nil {
-			m, e = decodeStash(saved, size)
-		}
-		if e == nil {
-			log("Restoring the Android partition map saved at install time")
-			m = m.emptied()
-		} else {
-			log("No saved map (" + e.Error() + "); using the measured stock layout")
-			m = b.Config.AndroidSuper.metadata(size)
-		}
-		region, e := m.withPlaceholders().encode()
-		if e != nil {
-			return e
-		}
-		region = append(region, make([]byte, lpRegion-len(region))...)
+		log("Restoring from " + source)
 		if e = transfer(super, bytes.NewReader(region), 0, lpRegion, checkedBytes(region)); e != nil {
 			return fmt.Errorf("super: %w", e)
 		}
