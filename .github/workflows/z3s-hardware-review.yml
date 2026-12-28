@@ -32,11 +32,14 @@ jobs:
           git -C "$ref" fetch -q --no-tags --depth=1 --filter=blob:none origin "$revision"
           test "$(git -C "$ref" rev-parse FETCH_HEAD)" = "$revision"
           echo "$revision" > out/board/upstream.txt
-      - name: Install ARM64 user-mode emulator and cross compiler
-        if: matrix.platform == 'arm64'
+      - name: Install EFI linker or ARM64 emulator and compiler
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          if [[ "${{ matrix.platform }}" == arm64 ]]; then
+            sudo apt-get -qq install --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          else
+            sudo apt-get -qq install --no-install-recommends lld
+          fi
       - name: Run board, firmware interface and driver tests
         shell: bash
         run: |

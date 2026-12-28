@@ -435,10 +435,26 @@ index ecd92f1..73c8d73 100644
  	if (strcmp(argv[1], "parts_lose_their_power") == 0) {
  		alive[parts[0].at / 4] = alive[parts[0].at / 4 + 1] = 0;        /* (one is off as it is found) */
 diff --git a/workbench/exynos_dpp_test.c b/workbench/exynos_dpp_test.c
-index 83ee9b8..b1f319f 100644
+index 83ee9b8..e6f4fa2 100644
 --- a/workbench/exynos_dpp_test.c
 +++ b/workbench/exynos_dpp_test.c
-@@ -709,4 +709,62 @@ a_picture_that_stands(void)
+@@ -30,4 +30,15 @@ static vm_offset_t room_at(void) { return (vm_offset_t)room; }
+
+ static struct hakios_board phone = { .soc = "exynos990" };
++/* The shared GPIO bank lock and saved IRQ state are part of the panel
++ * bus model. Check that each path hands both back to the caller. */
++uint32_t hakios_exynos_pins_busy;
++static _Thread_local boolean_t irq_enabled = TRUE;
++boolean_t
++ml_set_interrupts_enabled(boolean_t enable)
++{
++	boolean_t previous = irq_enabled;
++	irq_enabled = enable;
++	return previous;
++}
+ const struct hakios_board *hakios_board(void) { return &phone; }
+ vm_offset_t ml_io_map(vm_offset_t phys, vm_size_t size __unused) { return phys; }
+@@ -709,4 +720,62 @@ a_picture_that_stands(void)
  }
 
 +static void
@@ -501,12 +517,18 @@ index 83ee9b8..b1f319f 100644
 +
  int
  main(int argc, char **argv)
-@@ -718,4 +776,5 @@ main(int argc, char **argv)
+@@ -718,4 +787,5 @@ main(int argc, char **argv)
  		{ "a_dead_link", a_dead_link }, { "the_panels_light", the_panels_light }, { "another_panels_light", another_panels_light },
  		{ "a_picture_that_stands", a_picture_that_stands },
 +		{ "z3s_scanout", z3s_scanout },
  	};
 
+@@ -726,4 +796,5 @@ main(int argc, char **argv)
+ 			sboot();
+ 			all[i].run();
++			CHECK(irq_enabled && hakios_exynos_pins_busy == 0);
+ 			fprintf(stderr, "%-30s %s\n", argv[1], failures ? "FAILED" : "ok");
+ 		}
 diff --git a/workbench/mali_driver_test.c b/workbench/mali_driver_test.c
 index 87c6973..6cc1e02 100644
 --- a/workbench/mali_driver_test.c

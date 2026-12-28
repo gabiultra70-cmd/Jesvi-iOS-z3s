@@ -18,8 +18,17 @@ class ReleaseConfigTests(unittest.TestCase):
         finally:
             os.unlink(f.name)
 
-    def test_repository_config_plans_s20_and_y2s_and_skips_unmeasured(self):
-        c = release_config.load(None, ['TARGETS=x1slte y2s', 'WRITES=true'])
+    def test_repository_config_is_z3s_restore_preflight(self):
+        c = release_config.load(None, [])
+        todo, skipped = release_config.plan(c)
+        self.assertEqual([(t, o) for t, o, _ in todo], [('z3s', 'restore')])
+        self.assertEqual(skipped, [])
+        self.assertFalse(c['WRITES'])
+        self.assertTrue(release_config.names(c, 'z3s', '20260101')['restore'].endswith('_z3s_preflight.zip'))
+
+    def test_override_plans_s20_and_y2s(self):
+        c = release_config.load(None, ['TARGETS=x1slte y2s', 'WRITES=true',
+                                       'OUTPUTS=twrp restore', 'VERSION=0.3'])
         todo, skipped = release_config.plan(c)
         self.assertEqual([(t, o) for t, o, _ in todo],
                          [('x1slte', 'twrp'), ('x1slte', 'restore'), ('y2s', 'twrp'), ('y2s', 'restore')])

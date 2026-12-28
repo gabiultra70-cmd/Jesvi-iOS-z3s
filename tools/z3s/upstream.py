@@ -112,6 +112,7 @@ def drivers(dest, arm=False):
     env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0")
     total = 0
     names = set()
+    failed = []
     for name in TESTS:
         binary = dest / name
         tables = "fixtures" if name == "backlight_driver_test" else "generated"
@@ -126,13 +127,18 @@ def drivers(dest, arm=False):
             raise ValueError(f"{name}: empty or duplicate scenarios")
         for scenario in scenarios:
             print(f"{name} {scenario}", flush=True)
-            subprocess.run([*execute, scenario], cwd=dest, env=env, timeout=120, check=True)
+            try:
+                subprocess.run([*execute, scenario], cwd=dest, env=env, timeout=120, check=True)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                failed.append(f"{name}/{scenario}: {exc}")
         total += len(scenarios)
         names.update(scenarios)
     required = {"z3s_domains", "z3s_thermal", "z3s_scanout", "z3s_power", "z3s_touch_rest",
                 "z3s_idle_deadline", "the_keys", "power_goes_and_comes"}
     if not required <= names:
         raise ValueError(f"missing driver scenarios: {sorted(required - names)}")
+    if failed:
+        raise RuntimeError("Driver scenarios failed:\n" + "\n".join(failed))
     print(f"PASS {total} driver scenarios on {'ARM64 QEMU' if arm else 'host ASan/UBSan'}", flush=True)
 
 
