@@ -47,6 +47,23 @@ Every hardware area, boot stage and input listed by the guide is covered below. 
 | Note20 board name and storage block ranges | `devices/exynos990/z3s/` and `common/devices/z3s.conf` | Preserve `z3s` / `SM-G988B` and measured S20 Ultra ranges. Reject Note20 values in effective configuration. |
 | Installer and rollback | `tools/recovery/` and `tools/release/twrp_package.py` | The upstream guide supplies no TWRP installer. Keep the Jesvi installer and validate its S20 Ultra output. |
 
+The guide also lists optional patches, standalone-boot behavior and a bring-up sequence.
+
+| Additional guide item | Mapping and disposition |
+| --- | --- |
+| Processor-assisted SHA-256 for code-page hashing | A hash implementation optimization, separate from the phone profile. No change to the base hash implementation and no performance claim in this branch. |
+| Parse entitlements once | The base has `xnu/files/libkern/amfi/miniamfi_entitlements.cpp`. No security-policy or entitlement implementation changes in this branch. |
+| UniXNU atomic, cache and unmap paths | Correspond to low-level XNU memory and synchronization code. Not copied across kernel versions without interface and concurrency validation. |
+| UI core selection and `big_first` | Correspond to scheduling and clock policy in the existing XNU tree. Current policy retained; no new CPU clock or scheduling default. |
+| Programs requiring pointer authentication | Excluded. No changes to bypass cryptographic protections. |
+| Board definition and board checker | Upstream uses its DTS board schema; this base uses `device.json`, `target.conf` and `common/devices/z3s.conf`. The added check validates the base's effective profile and observed sizes. It is not a new DTS board or a substitute for validating a future loader. |
+| USB loader, one core, multiple cores, GPU, then read-only storage and peripherals | These are on-device qualification stages. None has been run for an iOS 27 S20 Ultra runtime by this branch. The current review package does not implement these stages. |
+| Standalone payload, boot picture and automatic startup | Correspond to the legacy loader and boot-image packager. No new standalone payload or boot logo added. |
+| Loader waits, USB hold, return-to-loader and early-failure recovery | Upstream implements these in `arch/arm64/boot/src/own_start.c`, tested by `workbench/loader_samsung_test.c`. No timing or fallback behavior transplanted into the legacy loader. These are separate from the TWRP cancel window. |
+| Stable per-device identity | Keep the existing private identity input. No new seed generated, copied from another phone or published. |
+| Kernel, libraries, root-image and loader build steps | The base's complete image adapter still targets iOS 16.5. Its version cannot be changed to 27 by configuration alone. The protected transformations are excluded, and no new full-image build command is supplied. |
+| Licences and attribution | No upstream driver or kernel code imported. Any later permitted code import must retain its applicable licence and notices. |
+
 ## Hardware observations and limits
 
 The physical ranges below came from the user's existing Jesvi v2 USB log on 2026-12-27. The sectors are 4096 bytes. No GPT identifiers or raw logs are included.
@@ -61,6 +78,8 @@ The physical ranges below came from the user's existing Jesvi v2 USB log on 2026
 The native driver matched userdata to LUN 0. The packager continues to address named partitions and validate sizes. It does not use this table to write raw offsets.
 
 The measured physical sizes already matched `device.json`, so they were not changed. The Android logical-partition map in `android.json` remains inherited from S20+ evidence. The log showed an iOS file system in super, so it cannot prove the Android logical-partition layout. A successful host test or Restore ZIP audit cannot resolve that hardware evidence gap.
+
+The existing packager also lists the optional `up_param` splash partition as 8388608 bytes. That value is unchanged and was not independently confirmed by the filtered log used in this review. The four measured ranges above should not be read as verification of every partition in the base profile.
 
 A display-density override is not established by the current observations. None was invented. The target's supported refresh-rate list remains 60,120, while the selected boot mode remains 60 Hz.
 
@@ -78,6 +97,20 @@ Windows on this PC has no Bash, Make or WSL installation. The existing packaging
 
 The existing `make doctor` checks the iOS 16.5 image adapter. It requires macOS and private image/toolchain inputs. It cannot confirm iOS 27 readiness. Its output and nonzero exit code are recorded separately from passing host checks. Native Apple framework tests require macOS and are not part of this Linux run.
 
+[GitHub run 52260277489](https://github.com/gabiultra70-cmd/Jesvi-iOS-z3s/actions/runs/52260277489) completed successfully for implementation commit `531174006d412d2ee959f0818361e9ed2e09c27a`.
+
+| Check | Actual result |
+| --- | --- |
+| `make doctor DEVICE=z3s` | Blocked, Make exit 2. Reports macOS and missing private image/toolchain inputs. Its expected failure is recorded; it is not counted as a passing doctor. |
+| `make check` | Passed, including 82 Python packaging/profile tests and the existing C/Python source checks. |
+| `bash ci/check-recovery.sh` | Passed, including 40 top-level Go tests, `go vet` and Linux arm64 compilation. These are host simulations. |
+| Restore preflight build and audit | Passed. Exactly one z3s package, expected installer configuration, four archive entries and writes disabled. |
+| Downloaded package | ZIP integrity and SHA-256 verified locally against the emitted checksum. |
+| Full-source publication audit | Three existing review findings remain: `docs/IMG_5690 2.jpg`, `prebuilt/userland/libredwood-sb.dylib` and `prebuilt/userland/libredwood.dylib`. None is included in the Restore preflight ZIP. This is not a clean full-source publication audit. |
+| macOS / iOS 27 / phone | Native Apple framework checks and iOS 27 hardware qualification were not run. |
+
+The package is `Jesvi-iOS-Restore_2.0.0-hardware-review_20261228_z3s_preflight.zip`. Its SHA-256 is `c5a208eb4f4be3537d9322808f2721f02083b49307f05ab2ea8e957f56db75ce`. The [artifact](https://github.com/gabiultra70-cmd/Jesvi-iOS-z3s/actions/runs/52260277489/artifacts/18036385034) includes the package and test evidence. The final follow-up commit changes only this report.
+
 On a Linux host with Python 3.12+, Make, a C compiler and Git, use the following commands from the branch root. They build only a firmware-free Restore preflight package.
 
 ```sh
@@ -92,14 +125,13 @@ python3 tools/release/restore_audit.py dist/z3s-review
 
 Run these as individual commands. The doctor is expected to return nonzero on Linux without private inputs. The Go toolchain is downloaded by checksum-pinned project tooling. An output directory already containing the same ZIP is refused to avoid overwriting it.
 
-The same job can be run on GitHub without installing those tools on Windows.
+The completed GitHub run can be inspected from Windows without installing the Linux build tools.
 
 ```powershell
-gh workflow run z3s-hardware-review.yml --repo gabiultra70-cmd/Jesvi-iOS-z3s --ref codex/z3s-ios27-hardware-review
-gh run list --repo gabiultra70-cmd/Jesvi-iOS-z3s --branch codex/z3s-ios27-hardware-review
+gh run view 52260277489 --repo gabiultra70-cmd/Jesvi-iOS-z3s --web
 ```
 
-The workflow was added on this branch. Before GitHub exposes a newly added workflow through manual dispatch, pushing this branch starts it automatically. The existing CI's full iOS 16.5 kernel job is excluded for this review branch. Its usual behavior is retained for other branches. The review workflow does not assemble a kernel or any protected system image.
+The workflow was added on this branch. Pushing a new implementation commit to this branch starts it automatically. Manual dispatch may require the workflow to be present on the default branch. The existing CI's full iOS 16.5 kernel job is excluded for this review branch. Its usual behavior is retained for other branches. The review workflow does not assemble a kernel or any protected system image.
 
 An iOS 27 ZIP build command is not provided. This branch has no qualified image adapter or system image for that purpose, and the excluded protection changes remain a blocker.
 
