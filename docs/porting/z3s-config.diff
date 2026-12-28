@@ -1,0 +1,84 @@
+diff --git a/common/devices/z3s.conf b/common/devices/z3s.conf
+index 12a90127..833fa5df 100644
+--- a/common/devices/z3s.conf
++++ b/common/devices/z3s.conf
+@@ -1,2 +1,4 @@
+-# Samsung Galaxy S20 Ultra 5G (SM-G988B, z3s) -- Exynos 990. Derived from y2s.conf: same 12 GB map, Mu-y2s UEFI, DTBH and geometry.
+-# Values below were measured on an S20+ (y2s) on 2026-11-22; z3s reuses them until a tester reports (docs/devices/z3s.md).
++# Samsung Galaxy S20 Ultra 5G (SM-G988B, z3s) -- Exynos 990.
++# The existing image adapter uses Mu-y2s and the shared Exynos 990 DTBH.
++# Boot/recovery/super/userdata sizes were cross-checked in a z3s v2 USB log
++# on 2026-12-27. See devices/exynos990/z3s/hardware.json.
+@@ -7,3 +9,3 @@
+-# IMPORTANT: the phone runs a ported S24+ ROM. Every offset and image-geometry
+-# value must be re-derived from SM-G986B stock firmware and PIT; ROM dumps are
+-# only cross-checks and must never be used as final offsets.
++# The Android logical-partition map below remains inherited from S20+ evidence.
++# The v2 log had an iOS system in super, so it cannot validate an Android LP map.
++# Those inherited logical offsets have not been independently measured on z3s.
+@@ -48,2 +50,2 @@ RECOVERY_PARTITION_SIZE=69009408    # stock PIT BOOT = live by-name recovery
+-# Updates are flashed from the loader's Log access (USB) menu with ./y2s.sh
+-# rflash / tflash; there is no TWRP bootstrap or stash in y2s.
++# The z3s TWRP installer uses the stash recorded in z3s/android.json.
++# The legacy loader also supports updates over USB.
+diff --git a/devices/exynos990/z3s/hardware.json b/devices/exynos990/z3s/hardware.json
+new file mode 100644
+index 00000000..71049be5
+--- /dev/null
++++ b/devices/exynos990/z3s/hardware.json
+@@ -0,0 +1,47 @@
++{
++  "schema": 1,
++  "device": "z3s",
++  "model": "SM-G988B",
++  "ram_gb": 12,
++  "storage_gb": 128,
++  "source": "USB log from the user's running Jesvi v2 on 2026-12-27. These are observations of the existing installation.",
++  "display": {
++    "native_width": 1440,
++    "native_height": 3200,
++    "render_width": 1080,
++    "render_height": 2400,
++    "default_refresh_hz": 60,
++    "panel": "s6e3hab",
++    "panel_id": "81 21 04",
++    "density_dpi": null
++  },
++  "gpu": {
++    "model": "Mali-G77",
++    "shader_cores": 11
++  },
++  "partition_block_bytes": 4096,
++  "partition_ranges": {
++    "boot": {
++      "first": 31120,
++      "last": 46223
++    },
++    "recovery": {
++      "first": 46224,
++      "last": 63071
++    },
++    "super": {
++      "first": 103424,
++      "last": 2407423
++    },
++    "userdata": {
++      "first": 2850304,
++      "last": 31232511
++    }
++  },
++  "userdata_lun": 0,
++  "spen": false,
++  "camera_profile": null,
++  "laser_af_profile": null,
++  "android_super_layout_source": "The existing android.json inherits S20+ logical-partition metadata. The v2 log confirms physical sizes, but cannot verify that Android map after iOS replaces super.",
++  "ios27_hardware_tested": false
++}
+diff --git a/devices/exynos990/z3s/target.conf b/devices/exynos990/z3s/target.conf
+index c8aa362f..13d51c3a 100644
+--- a/devices/exynos990/z3s/target.conf
++++ b/devices/exynos990/z3s/target.conf
+@@ -19,0 +20 @@ TARGET_DISPLAY_REFRESH_RATES="60,120"
++TARGET_DISPLAY_CUTOUT="center"
+@@ -23,0 +25 @@ TARGET_HAS_ESIM="true"
++TARGET_HAS_SPEN="false"

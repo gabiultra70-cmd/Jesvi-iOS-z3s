@@ -1,0 +1,72 @@
+name: S20 Ultra hardware and recovery review
+on:
+  push:
+    branches: [codex/z3s-ios27-hardware-review]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: z3s-hardware-review-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Record the base image prerequisites
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p out/review
+          set +e
+          make doctor DEVICE=z3s 2>&1 | tee out/review/doctor.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "$status" > out/review/doctor.exit
+          if [[ "$status" -gt 2 ]]; then exit "$status"; fi
+          grep -F 'release build adapter currently requires macOS' out/review/doctor.txt
+          grep -F 'missing private/local input:' out/review/doctor.txt
+          echo "The existing doctor checks the iOS 16.5 image adapter. It does not qualify iOS 27."
+      - name: Run source and profile checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          make check 2>&1 | tee out/review/check.txt
+      - name: Exercise recovery confirmation and transactions
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ci/check-recovery.sh 2>&1 | tee out/review/recovery.txt
+      - name: Build and verify the S20 Ultra Restore preflight ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./build.sh release --set TARGETS=z3s --set OUTPUTS=restore --set WRITES=false \
+            --set VERSION=2.0.0-hardware-review --set OUT=dist/z3s-review 2>&1 | tee out/review/package.txt
+          python3 tools/release/restore_audit.py dist/z3s-review | tee out/review/restore-audit.txt
+          python3 - <<'PY'
+          import json, pathlib, sys, zipfile
+          sys.path.insert(0, "tools/release")
+          from manage import profile
+          from twrp_package import device_config
+          paths = list(pathlib.Path("dist/z3s-review").glob("*.zip"))
+          assert len(paths) == 1
+          with zipfile.ZipFile(paths[0]) as z:
+              config = json.loads(z.read("installer.json"))
+          assert config == device_config(profile("z3s"), "restore", "restore", False)
+          assert config["models"] == ["SM-G988B"] and config["products"] == ["z3s"]
+          pathlib.Path("out/review/installer.json").write_text(json.dumps(config, indent=2) + "\n")
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: z3s-hardware-review-${{ github.run_id }}
+          path: |
+            out/review/
+            out/publication-audit.json
+            dist/z3s-review/
+          if-no-files-found: error
+          retention-days: 14

@@ -71,6 +71,9 @@ def profile(name):
                 l['kernel_offset'] + l['kernel_max_bytes'] <= l['root_offset'] <
                 d['partitions']['recovery']):
             raise ValueError('recovery slots overlap')
+    if name == 'z3s':
+        from z3s_profile import validate as validate_z3s
+        validate_z3s(d)
     return d
 
 

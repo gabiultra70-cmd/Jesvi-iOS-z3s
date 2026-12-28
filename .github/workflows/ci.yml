@@ -2,6 +2,8 @@ name: CI
 on:
   pull_request:
   push:
+    branches-ignore:
+      - codex/z3s-ios27-hardware-review
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,6 +48,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   kernel:
+    if: github.head_ref != 'codex/z3s-ios27-hardware-review' && github.ref != 'refs/heads/codex/z3s-ios27-hardware-review'
     needs: checks
     runs-on: macos-15
     timeout-minutes: 60

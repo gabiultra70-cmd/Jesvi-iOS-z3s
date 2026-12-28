@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+func TestInstallWindowRemainsTenSeconds(t *testing.T) {
+	if installWindow != 10*time.Second {
+		t.Fatal("TWRP installation must retain its ten-second cancel window")
+	}
+}
+
 func TestConfirmationTimeoutPolicy(t *testing.T) {
 	for _, auto := range []bool{false, true} {
 		timeout := make(chan time.Time, 1)

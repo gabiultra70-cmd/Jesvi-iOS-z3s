@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "device": "z3s",
+  "model": "SM-G988B",
+  "ram_gb": 12,
+  "storage_gb": 128,
+  "source": "USB log from the user's running Jesvi v2 on 2026-12-27. These are observations of the existing installation.",
+  "display": {
+    "native_width": 1440,
+    "native_height": 3200,
+    "render_width": 1080,
+    "render_height": 2400,
+    "default_refresh_hz": 60,
+    "panel": "s6e3hab",
+    "panel_id": "81 21 04",
+    "density_dpi": null
+  },
+  "gpu": {
+    "model": "Mali-G77",
+    "shader_cores": 11
+  },
+  "partition_block_bytes": 4096,
+  "partition_ranges": {
+    "boot": {
+      "first": 31120,
+      "last": 46223
+    },
+    "recovery": {
+      "first": 46224,
+      "last": 63071
+    },
+    "super": {
+      "first": 103424,
+      "last": 2407423
+    },
+    "userdata": {
+      "first": 2850304,
+      "last": 31232511
+    }
+  },
+  "userdata_lun": 0,
+  "spen": false,
+  "camera_profile": null,
+  "laser_af_profile": null,
+  "android_super_layout_source": "The existing android.json inherits S20+ logical-partition metadata. The v2 log confirms physical sizes, but cannot verify that Android map after iOS replaces super.",
+  "ios27_hardware_tested": false
+}
