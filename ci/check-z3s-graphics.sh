@@ -12,9 +12,17 @@ cc -std=c11 -O1 -UNDEBUG -Wall -Wextra -Werror -iquote userland/src \
     tools/tests/biplanar.c -o "$output/biplanar"
 "$output/biplanar"
 python3 tools/power/test_efficiency.py
+python3 tools/power/test_charger.py
 python3 tools/tests/test_z3s_standby.py
+# Xcode 16.4 includes the Metal toolchain on macOS 15 images.
+if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+    export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+fi
+xcodebuild -version
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 echo "Compiling arm64 iOS 16.5 test clients with $(basename "$sdk")"
+xcrun --sdk iphoneos clang -target arm64-apple-ios16.5 -isysroot "$sdk" -O2 -Wall -Wextra -Werror -fobjc-arc -fblocks \
+    -c userland/src/cellular_settings.m -o "$output/z3s-settings.o"
 for name in int_surfaces plane_formats plane_frag rgb420_2p; do
     xcrun --sdk iphoneos clang -arch arm64 -isysroot "$sdk" -miphoneos-version-min=16.5 -fobjc-arc \
         -c "tools/metal-tests/$name.m" -o "$output/$name.o"

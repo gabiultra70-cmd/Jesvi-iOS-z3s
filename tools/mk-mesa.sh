@@ -48,9 +48,9 @@ VERSION=25.0.7
 SHA256=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 if [ "${1:-}" = --macos-test ]; then
-	# Compile the actual Panfrost, OSMesa and AIR sources with Xcode on an
-	# ARM Mac. Keep host outputs separate from every phone build directory.
-	[ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || exit 1
+	# Cross-compile arm64 Panfrost, OSMesa and AIR on either Mac architecture.
+	# Keep host outputs separate from every phone build directory.
+	[ "$(uname -s)" = Darwin ] || exit 1
 	B=$ROOT/.cache/mesa-macos-test
 	SDK=$(xcrun --sdk macosx --show-sdk-path)
 	CC=$(xcrun --sdk macosx --find clang)

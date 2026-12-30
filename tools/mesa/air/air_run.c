@@ -404,6 +404,11 @@ type_size_vec4(const struct glsl_type *type, bool bindless)
 static void
 finalize_for_gallium(nir_shader *nir, struct pipe_screen *screen)
 {
+   /* softpipe translates through TGSI, which cannot consume NIR scratch
+    * intrinsics. Represent thread-local temporaries as local variables. */
+   if (nir->scratch_size && !strcmp(screen->get_name(screen), "softpipe"))
+      NIR_PASS(_, nir, nir_lower_scratch_to_var);
+
    /* A fragment shader's [[position]]: the frontend hands it over as a system-value
     * variable, because that is the one form both of these drivers can be served from
     * (the long version is beside air.position in air_to_nir.c). freedreno sets

@@ -118,7 +118,7 @@ jobs:
   z3s-graphics:
     if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
     needs: checks
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -143,7 +143,7 @@ jobs:
             echo "::warning::Image doctor blocked on private inputs. The host checks do not build a ROM."
             cat out/z3s/doctor.txt >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Build the graphics stack on Apple Silicon and compile iOS test clients
+      - name: Cross-compile the ARM64 graphics stack and iOS test clients
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
@@ -164,8 +164,14 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Exercise Metal shader translation on Mesa softpipe
+      - name: Run EAGL and Metal pixel checks under ARM64 emulation
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bison flex libdrm-dev llvm meson ninja-build python3-venv
-          bash ci/check-z3s-air.sh
+          sudo apt-get install -y --no-install-recommends bison flex libdrm-dev llvm meson ninja-build python3-venv gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          for name in eagl_surface biplanar; do
+            aarch64-linux-gnu-gcc -static -std=c11 -O2 -Wall -Wextra -Werror -iquote userland/src \
+                -DRW_EAGL_WRAP_PERIOD=2 "tools/tests/$name.c" -o "$RUNNER_TEMP/$name"
+            qemu-aarch64 "$RUNNER_TEMP/$name"
+          done
+      - name: Exercise Metal shader translation on Mesa softpipe
+        run: bash ci/check-z3s-air.sh
