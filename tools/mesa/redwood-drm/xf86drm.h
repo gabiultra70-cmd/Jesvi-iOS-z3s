@@ -72,13 +72,7 @@ void redwood_drm_unmap(int fd, uint32_t handle, void *address);
  * table of buffers locked, so that a buffer on its way out and the same surface on its way in
  * cannot pass each other.
  */
-struct redwood_drm_surface {
-	uint32_t surface;                       /* the IOSurface's ID */
-	uint32_t handle;                        /* (the kernel's: which of the two is asked) */
-	uint64_t size;                          /* back: how big the buffer is, */
-	uint32_t offset, row_bytes;             /* where the pixels start in it and how long a row of them is, */
-	uint32_t width, height, pixel_format, planes;   /* and what they are */
-};
+#include "redwood_prime.h"
 int redwood_drm_surface(int fd, struct redwood_drm_surface *surface);
 
 /* Not libdrm's: RedwoodMali's counters (jobs, faulted jobs, GPU resets, last job), for a test to say

@@ -48,7 +48,7 @@ static int panfrost;                    /* the connection is RedwoodMali's */
 #define PANFROST_WAIT_BO        0x41
 #define PANFROST_CREATE_BO      0x42
 #define GEM_CLOSE               0x09
-#define MALI_HANDLES            8192            /* RedwoodMali.cpp: MALI_BUFFERS */
+#define MALI_HANDLES            RW_MALI_HANDLES            /* RedwoodMali.cpp: MALI_BUFFERS */
 
 static const volatile uint64_t *mali_completed;        /* the kernel's page, or NULL: no fast answers */
 static uint64_t mali_last_job[MALI_HANDLES + 1];       /* a handle's last job; 0: none yet */
@@ -182,7 +182,8 @@ call(unsigned number, void *data, size_t size)
 	}
 }
 
-static void prime_forget(uint32_t handle);
+static struct rw_prime_cache prime_cache;
+static pthread_mutex_t prime_lock = PTHREAD_MUTEX_INITIALIZER;
 static int prime_describe(struct redwood_drm_surface *surface);
 
 int
@@ -198,14 +199,6 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		if (mali_fast(number, arg, size, &result)) {
 			return result;
 		}
-		if (number == GEM_CLOSE && size >= 4) {
-			uint32_t handle = *(const uint32_t *)arg;
-
-			if (handle != 0 && handle <= MALI_HANDLES) {
-				__atomic_store_n(&mali_own[handle], 0, __ATOMIC_RELEASE);
-			}
-			prime_forget(handle);
-		}
 	}
 	if (panfrost && number == PANFROST_SUBMIT && mali_completed != NULL && size <= sizeof(((struct submit_ex *)0)->request)) {
 		struct submit_ex ex;
@@ -214,6 +207,17 @@ drmIoctl(int fd, unsigned long request, void *arg)
 		memcpy(ex.request, arg, size);
 		error = call(number, &ex, sizeof(ex));
 		seqno = error == 0 ? ex.seqno : 0;
+	} else if (panfrost && number == GEM_CLOSE && size >= sizeof(uint32_t)) {
+		uint32_t handle = *(const uint32_t *)arg;
+		/* Serialize close with an import miss, including the kernel call.
+		 * Otherwise a delayed import can recache a just-closed handle. */
+		pthread_mutex_lock(&prime_lock);
+		if (handle && handle <= MALI_HANDLES) {
+			__atomic_store_n(&mali_own[handle], 0, __ATOMIC_RELEASE);
+		}
+		rw_prime_forget(&prime_cache, handle);
+		error = call(number, arg, size);
+		pthread_mutex_unlock(&prime_lock);
 	} else {
 		error = call(number, arg, size);
 	}
@@ -316,7 +320,7 @@ redwood_drm_surface(int fd, struct redwood_drm_surface *surface)
 	int error;
 
 	(void)fd;
-	if (prime_describe(surface)) {
+	if (panfrost && prime_describe(surface)) {
 		return 0;
 	}
 	surface->handle = REDWOOD_GPU_DESCRIBE;
@@ -367,71 +371,49 @@ drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
  * another), and the window server imports every surface it draws with again every frame -- each an IOKit round
  * trip of ~40 us. Asked once now, until the buffer is closed (GEM_CLOSE forgets it).
  */
-#define PRIME_SLOTS     1024
-static struct { uint32_t surface, handle; struct redwood_drm_surface described; } prime_cache[PRIME_SLOTS];
-static pthread_mutex_t prime_lock = PTHREAD_MUTEX_INITIALIZER;
-
-/* What a surface is like, from its import while that buffer lives (the import answers the same fields). */
 static int
 prime_describe(struct redwood_drm_surface *surface)
 {
-	unsigned slot = (surface->surface * 2654435761u) % PRIME_SLOTS;
-	int hit = 0;
-
 	pthread_mutex_lock(&prime_lock);
-	if (surface->surface != 0 && prime_cache[slot].surface == surface->surface && prime_cache[slot].handle != 0) {
-		*surface = prime_cache[slot].described;
-		surface->handle = 0;
-		hit = 1;
+	const struct redwood_drm_surface *entry = rw_prime_find(&prime_cache, surface->surface);
+	if (entry) {
+		*surface = *entry;
+		surface->handle = 0; /* Describe never creates a buffer reference. */
 	}
 	pthread_mutex_unlock(&prime_lock);
-	return hit;
-}
-
-static void
-prime_forget(uint32_t handle)
-{
-	pthread_mutex_lock(&prime_lock);
-	for (unsigned i = 0; i < PRIME_SLOTS; i++) {
-		if (prime_cache[i].handle == handle) {
-			prime_cache[i].surface = prime_cache[i].handle = 0;
-		}
-	}
-	pthread_mutex_unlock(&prime_lock);
+	return entry != NULL;
 }
 
 int
 drmPrimeFDToHandle(int fd, int surface, uint32_t *handle)
 {
 	struct redwood_drm_surface request = { .surface = (uint32_t)surface };
-	unsigned slot = ((uint32_t)surface * 2654435761u) % PRIME_SLOTS;
 	int error;
 
 	if (((uint32_t)surface & REDWOOD_PRIME_LOCAL) != 0) {
 		*handle = (uint32_t)surface & ~REDWOOD_PRIME_LOCAL;
 		return 0;
 	}
-	pthread_mutex_lock(&prime_lock);
-	if (surface != 0 && prime_cache[slot].surface == (uint32_t)surface && prime_cache[slot].handle != 0) {
-		*handle = prime_cache[slot].handle;
-		pthread_mutex_unlock(&prime_lock);
-		return 0;
-	}
-	pthread_mutex_unlock(&prime_lock);
-	error = call(REDWOOD_GPU_SURFACE, &request, sizeof(request));
 	(void)fd;
-	if (error != 0) {
+	if (panfrost) {
+		pthread_mutex_lock(&prime_lock);
+		const struct redwood_drm_surface *entry = rw_prime_find(&prime_cache, request.surface);
+		if (entry) {
+			*handle = entry->handle;
+			pthread_mutex_unlock(&prime_lock);
+			return 0;
+		}
+	}
+	error = call(REDWOOD_GPU_SURFACE, &request, sizeof(request));
+	if (panfrost) {
+		if (!error) rw_prime_store(&prime_cache, &request);
+		pthread_mutex_unlock(&prime_lock);
+	}
+	if (error) {
 		errno = error;
 		return -1;
 	}
 	*handle = request.handle;
-	if (panfrost && surface != 0 && request.handle != 0) {
-		pthread_mutex_lock(&prime_lock);
-		prime_cache[slot].surface = (uint32_t)surface;
-		prime_cache[slot].handle = request.handle;
-		prime_cache[slot].described = request;
-		pthread_mutex_unlock(&prime_lock);
-	}
 	return 0;
 }
 
@@ -595,9 +577,7 @@ drmCloseBufferHandle(int fd, uint32_t handle)
 {
 	struct drm_gem_close c = { .handle = handle };
 
-	(void)fd;
-	prime_forget(handle);
-	return fail(call(DRM_IOCTL_GEM_CLOSE & 0xff, &c, sizeof(c)));
+	return drmIoctl(fd, DRM_IOCTL_GEM_CLOSE, &c);
 }
 
 /* (timeline syncobjs are for the GPUs Mesa drives through panthor, newer than this one) */
