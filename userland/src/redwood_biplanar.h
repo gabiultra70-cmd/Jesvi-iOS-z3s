@@ -65,6 +65,109 @@ rw_store_pixel(uint8_t *dst, uint8_t y, uint32_t pair, const float *matrix)
     dst[3] = 255;
 }
 
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(RW_BIPLANAR_SCALAR)
+#include <arm_neon.h>
+
+/* Eight interleaved CbCr samples cover sixteen luma pixels. Keep the two
+ * channels separate and delay rounding until after both 3:1 filters. */
+static inline uint16x8x2_t
+rw_neon_vertical(const uint8_t *near_row, const uint8_t *far_row)
+{
+    const uint8x8x2_t a = vld2_u8(near_row), b = vld2_u8(far_row);
+    const uint8x8_t three = vdup_n_u8(3);
+    uint16x8x2_t v;
+    v.val[0] = vmlal_u8(vmovl_u8(b.val[0]), a.val[0], three);
+    v.val[1] = vmlal_u8(vmovl_u8(b.val[1]), a.val[1], three);
+    return v;
+}
+
+static inline uint16x8x2_t
+rw_neon_horizontal(uint16x8_t previous, uint16x8_t current, uint16x8_t next)
+{
+    const uint16x8_t center = vmulq_n_u16(current, 3);
+    const uint16x8_t even = vaddq_u16(center, vextq_u16(previous, current, 7));
+    const uint16x8_t odd = vaddq_u16(center, vextq_u16(current, next, 1));
+    return vzipq_u16(even, odd);
+}
+
+static inline uint8x16_t
+rw_neon_rounded(uint16x8x2_t pair)
+{
+    return vcombine_u8(vrshrn_n_u16(pair.val[0], 4), vrshrn_n_u16(pair.val[1], 4));
+}
+
+static inline uint16x4_t
+rw_neon_u8(float32x4_t v)
+{
+    /* Match rw_u8: add half then truncate, saturating the final byte. */
+    const float32x4_t positive = vmaxq_f32(v, vdupq_n_f32(0.f));
+    return vmovn_u32(vcvtq_u32_f32(vaddq_f32(positive, vdupq_n_f32(0.5f))));
+}
+
+static inline uint16x4x3_t
+rw_neon_rgb4(uint16x4_t y, uint16x4_t cb, uint16x4_t cr, const float *m)
+{
+    const float32x4_t l = vmulq_n_f32(vcvtq_f32_u32(vmovl_u16(y)), m[0]);
+    const float32x4_t u = vcvtq_n_f32_u32(vmovl_u16(cb), 4);
+    const float32x4_t v = vcvtq_n_f32_u32(vmovl_u16(cr), 4);
+    const float32x4_t r = vfmaq_n_f32(l, v, m[1]);
+    const float32x4_t g = vfmaq_n_f32(vfmaq_n_f32(l, u, m[3]), v, m[4]);
+    const float32x4_t b = vfmaq_n_f32(l, u, m[6]);
+    uint16x4x3_t rgb;
+    rgb.val[0] = rw_neon_u8(vaddq_f32(r, vdupq_n_f32(m[2])));
+    rgb.val[1] = rw_neon_u8(vaddq_f32(g, vdupq_n_f32(m[5])));
+    rgb.val[2] = rw_neon_u8(vaddq_f32(b, vdupq_n_f32(m[7])));
+    return rgb;
+}
+
+static inline void
+rw_neon_rgba8(uint8_t *dst, uint8x8_t luma, uint16x8_t cb, uint16x8_t cr, const float *m)
+{
+    const uint16x8_t y = vmovl_u8(luma);
+    const uint16x4x3_t a = rw_neon_rgb4(vget_low_u16(y), vget_low_u16(cb), vget_low_u16(cr), m);
+    const uint16x4x3_t b = rw_neon_rgb4(vget_high_u16(y), vget_high_u16(cb), vget_high_u16(cr), m);
+    uint8x8x4_t rgba;
+    for (unsigned c = 0; c < 3; ++c)
+        rgba.val[c] = vqmovn_u16(vcombine_u16(a.val[c], b.val[c]));
+    rgba.val[3] = vdup_n_u8(255);
+    vst4_u8(dst, rgba);
+}
+
+/* Slide by one block and reuse the next values. Require an entire block
+ * ahead for vld2, even for an unpadded final row. Replicate lane zero at
+ * the left border. The existing scalar code clamps the right border. */
+static inline size_t
+rw_neon_row(uint8_t *dst, const uint8_t *luma, const uint8_t *near_row,
+            const uint8_t *far_row, size_t width, const float *matrix)
+{
+    if (width < 32) return 0;
+    uint16x8x2_t current = rw_neon_vertical(near_row, far_row), previous;
+    previous.val[0] = vdupq_laneq_u16(current.val[0], 0);
+    previous.val[1] = vdupq_laneq_u16(current.val[1], 0);
+    size_t x = 0;
+    for (; width - x >= 32; x += 16) {
+        const uint16x8x2_t next = rw_neon_vertical(near_row + x + 16, far_row + x + 16);
+        const uint16x8x2_t cb = rw_neon_horizontal(previous.val[0], current.val[0], next.val[0]);
+        const uint16x8x2_t cr = rw_neon_horizontal(previous.val[1], current.val[1], next.val[1]);
+        const uint8x16_t y = vld1q_u8(luma + x);
+        if (!matrix) {
+            uint8x16x4_t rgba;
+            rgba.val[0] = rw_neon_rounded(cr);
+            rgba.val[1] = y;
+            rgba.val[2] = rw_neon_rounded(cb);
+            rgba.val[3] = vdupq_n_u8(255);
+            vst4q_u8(dst + 4 * x, rgba);
+        } else {
+            rw_neon_rgba8(dst + 4 * x, vget_low_u8(y), cb.val[0], cr.val[0], matrix);
+            rw_neon_rgba8(dst + 4 * x + 32, vget_high_u8(y), cb.val[1], cr.val[1], matrix);
+        }
+        previous = current;
+        current = next;
+    }
+    return x;
+}
+#endif
+
 static inline size_t
 rw_rgba_size(size_t width, size_t height)
 {
@@ -90,9 +193,12 @@ rw_biplanar_to_rgba(uint8_t *out, size_t width, size_t height, const uint8_t *lu
         const uint8_t *far_row = chroma + far_y * chroma_row;
         const uint8_t *l = luma + y * luma_row;
         uint8_t *dst = out + y * width * 4;
-        uint32_t current = rw_vertical_pair(near_row, far_row, 0), left = current;
-
         size_t x = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(RW_BIPLANAR_SCALAR)
+        x = rw_neon_row(dst, l, near_row, far_row, width, m);
+#endif
+        uint32_t current = rw_vertical_pair(near_row, far_row, x / 2);
+        uint32_t left = x ? rw_vertical_pair(near_row, far_row, x / 2 - 1) : current;
         for (; x + 1 < width; x += 2) {
             const size_t j = x / 2 + 1;
             const uint32_t right = j < chroma_width ? rw_vertical_pair(near_row, far_row, j) : current;

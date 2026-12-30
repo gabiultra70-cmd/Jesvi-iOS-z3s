@@ -147,8 +147,9 @@ editor. A fresh install keeps the existing system artwork.
 The [S20 port snapshot](https://github.com/florind-ens/Jesvi-iOS/tree/556a1de3f31aa7445927ec909538a6a0770f8a20)
 supplies the graphics, thermal, UFS and touch changes. The z3s profile keeps its
 60 Hz cadence. The compositor checks a different part of each surface on alternating
-frames. A complete scan therefore takes about 33 ms at 60 Hz. Battery and screen-off
-limits continue to apply when CPU or GPU load rises.
+frames. A complete scan therefore takes about 33 ms at 60 Hz. The ARM64 NEON path
+converts 16 pixels at a time for two-plane textures, with a scalar tail at the
+right edge. Battery and screen-off limits continue to apply as load rises.
 
 The S20 Ultra already requested fixed-voltage USB PD and Samsung AFC. The
 `bms_z3s=1` profile selects separate calibration tables for the battery, charger
@@ -157,8 +158,8 @@ ArtisanROM and ColorOS packages. Wired fast charging requires a suitable wall
 charger, a valid 5 V starting point and two consecutive 9 V readings. The
 driver keeps the transition limit until the next fuel gauge reading agrees
 with the USB controller. A computer connection inhibits negotiation. The 9 V path
-requests at most 1.65 A at its set
-point (14.85 W nominal input). Battery power is lower when the phone is busy.
+requests at most 1.65 A at its set point (14.85 W nominal input). Battery
+power is lower when the phone is busy.
 This driver does not implement PPS or Samsung's 25 W or 45 W direct charging.
 
 Fast charging drops out below 15 °C or at 40 °C on the battery, at 60 °C on the

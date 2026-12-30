@@ -173,5 +173,13 @@ jobs:
                 -DRW_EAGL_WRAP_PERIOD=2 "tools/tests/$name.c" -o "$RUNNER_TEMP/$name"
             qemu-aarch64 "$RUNNER_TEMP/$name"
           done
+          # Match the Clang optimization level in the Metal runtime and
+          # compare NEON against the independent reference under ARM64.
+          clang --target=aarch64-linux-gnu -static -std=c11 -O1 -Wall -Wextra -Werror \
+            -iquote userland/src tools/tests/biplanar.c -o "$RUNNER_TEMP/biplanar-clang"
+          qemu-aarch64 "$RUNNER_TEMP/biplanar-clang"
+          clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+            -iquote userland/src tools/tests/biplanar.c -o "$RUNNER_TEMP/biplanar-sanitized"
+          "$RUNNER_TEMP/biplanar-sanitized"
       - name: Exercise Metal shader translation on Mesa softpipe
         run: bash ci/check-z3s-air.sh

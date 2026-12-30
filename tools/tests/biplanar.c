@@ -1,6 +1,7 @@
 /* Independent per-pixel reference for Metal formats 540 and 500. */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "redwood_biplanar.h"
 
@@ -28,6 +29,43 @@ reference(uint8_t dst[4], unsigned x, unsigned y, uint8_t luma,
         dst[2] = rw_u8(yy + m[6] * cb + m[7]);
     }
     dst[3] = 255;
+}
+
+/* Cover multiple sliding blocks and the transition to the scalar tail.
+ * The last row has no padding. A 5-byte pitch increment shifts the start
+ * of successive rows relative to the vector load boundary. */
+static unsigned
+check_rows(unsigned w, unsigned h, unsigned pad)
+{
+    unsigned cw = (w + 1) / 2, ch = (h + 1) / 2;
+    unsigned yp = w + pad, cp = 2 * cw + pad;
+    unsigned ys = (h - 1) * yp + w, cs = (ch - 1) * cp + 2 * cw;
+    unsigned size = w * h * 4;
+    uint8_t *y = malloc(ys), *uv = malloc(cs), *buf = malloc(size + 2);
+    assert(y && uv && buf);
+    unsigned state = 17 + 97 * w + h;
+    for (unsigned i = 0; i < ys + cs; ++i) {
+        state = state * 1664525u + 1013904223u;
+        if (i < ys) y[i] = (uint8_t)(state >> 24);
+        else uv[i - ys] = (uint8_t)(state >> 24);
+    }
+    for (int matrix = 0; matrix <= 4; ++matrix) {
+        buf[0] = 77;
+        buf[size + 1] = 33;
+        assert(rw_biplanar_to_rgba(buf + 1, w, h, y, yp, uv, cp, cw, ch, matrix));
+        assert(buf[0] == 77 && buf[size + 1] == 33);
+        for (unsigned row = 0; row < h; ++row) {
+            for (unsigned col = 0; col < w; ++col) {
+                uint8_t expected[4];
+                reference(expected, col, row, y[row * yp + col], uv, cw, ch, cp, matrix);
+                assert(memcmp(buf + 1 + (row * w + col) * 4, expected, 4) == 0);
+            }
+        }
+    }
+    free(y);
+    free(uv);
+    free(buf);
+    return 5 * w * h;
 }
 
 int main(void)
@@ -61,6 +99,18 @@ int main(void)
             }
         }
     }
+    const unsigned widths[] = {1,2,3,7,15,16,17,30,31,32,33,45,47,48,49,61,62,63,64,65,66,
+                               79,80,81,91,129,255,320,539,540,720,1080,1081,1440,1920};
+    const unsigned heights[] = {1,2,3,7,14};
+    for (size_t w = 0; w < sizeof(widths) / sizeof(*widths); ++w) {
+        for (size_t h = 0; h < sizeof(heights) / sizeof(*heights); ++h) {
+            pixels += check_rows(widths[w], heights[h], 0);
+            pixels += check_rows(widths[w], heights[h], 5);
+        }
+    }
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(RW_BIPLANAR_SCALAR)
+    puts("PASS: ARM64 NEON and scalar tail, including unaligned and unpadded rows");
+#endif
     printf("PASS: %u pixel comparisons across 540 and all four 500 color matrices\n", pixels);
     return 0;
 }

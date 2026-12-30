@@ -21,6 +21,8 @@ fi
 xcodebuild -version
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)
 echo "Compiling arm64 iOS 16.5 test clients with $(basename "$sdk")"
+xcrun --sdk iphoneos clang -target arm64-apple-ios16.5 -isysroot "$sdk" -std=c11 -O1 -Wall -Wextra -Werror \
+    -iquote userland/src -c tools/tests/biplanar.c -o "$output/biplanar-neon.o"
 xcrun --sdk iphoneos clang -target arm64-apple-ios16.5 -isysroot "$sdk" -O2 -Wall -Wextra -Werror -fobjc-arc -fblocks \
     -c userland/src/cellular_settings.m -o "$output/z3s-settings.o"
 for name in int_surfaces plane_formats plane_frag rgb420_2p; do
