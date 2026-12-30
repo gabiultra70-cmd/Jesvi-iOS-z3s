@@ -92,12 +92,14 @@ func newFake(t *testing.T) *fakeDevice {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if e = f.Truncate(size); e != nil {
+		t.Cleanup(func() { f.Close() })
+		if e = sizeSparseFixture(f, size); e != nil {
 			t.Fatal(e)
 		}
 		d.files[name] = f
-		f.WriteAt([]byte("UNCHANGED-TAIL"), size-64)
-		t.Cleanup(func() { f.Close() })
+		if _, e = f.WriteAt([]byte("UNCHANGED-TAIL"), size-64); e != nil {
+			t.Fatal(e)
+		}
 	}
 	data := testKit()[32+48 : 32+48+4096]
 	d.files["userdata"].WriteAt(data, 0)
