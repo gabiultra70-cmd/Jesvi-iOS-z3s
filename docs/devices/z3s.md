@@ -132,14 +132,57 @@ still needs a compatible preference bundle. After installing one, follow Sileo's
 prompt and fully close and reopen Settings.
 
 Open **Settings → Tweaks**. The page reads installed PreferenceLoader entries, applies
-their compatibility filters and uses libprefs to open them. It also shows battery
-temperature and thermal pressure when the page loads. Reopen it to refresh the readings.
+their compatibility filters and uses libprefs to open them. The device section displays
+battery temperature, thermal pressure, wired charging mode and measured input power.
+Close and reopen the pane to refresh this snapshot.
 
 The v0.8 native Lock Screen switcher flickered and left a black screen on z3s. The
 new build blocks that scene. In **Settings → Tweaks → Wallpaper**, select **Choose Image
 from Files** to apply a still image to both screens. **Use System Wallpaper** removes the
 custom image. The original file stays in Files. This alternative has no live wallpaper
 editor. A fresh install keeps the existing system artwork.
+
+## iOS 16.5 graphics and power checks
+
+The [S20 port snapshot](https://github.com/florind-ens/Jesvi-iOS/tree/556a1de3f31aa7445927ec909538a6a0770f8a20)
+supplies the graphics, thermal, UFS and touch changes. The z3s profile keeps its
+60 Hz cadence. The compositor checks a different part of each surface on alternating
+frames. A complete scan therefore takes about 33 ms at 60 Hz. Battery and screen-off
+limits continue to apply when CPU or GPU load rises.
+
+The S20 Ultra already requested fixed-voltage USB PD and Samsung AFC. The
+`bms_z3s=1` profile selects separate calibration tables for the battery, charger
+and USB connector. Each table matches seven SM-G988B overlays in the local
+ArtisanROM and ColorOS packages. Wired fast charging requires a suitable wall
+charger, a valid 5 V starting point and two consecutive 9 V readings. The
+driver keeps the transition limit until the next fuel gauge reading agrees
+with the USB controller. A computer connection inhibits negotiation. The 9 V path
+requests at most 1.65 A at its set
+point (14.85 W nominal input). Battery power is lower when the phone is busy.
+This driver does not implement PPS or Samsung's 25 W or 45 W direct charging.
+
+Fast charging drops out below 15 °C or at 40 °C on the battery, at 60 °C on the
+charger or port, and when temperature data is missing. There is a 2 °C margin
+before rearming. A failed voltage transition blocks retries until disconnection.
+The Settings label requires an active negotiation and a later sample showing
+8.5–9.5 V with current flowing. An old kernel without the new readings displays
+**Unavailable**. A fast label alone cannot establish how fast the battery fills.
+
+Use the following host checks before interpreting results on a phone.
+
+```sh
+make doctor DEVICE=z3s
+make check
+bash ci/check-recovery.sh
+bash ci/check-z3s-air.sh        # Linux with LLVM, Meson and Mesa build dependencies
+bash ci/check-z3s-graphics.sh   # macOS with Xcode and Metal tools
+```
+
+The image doctor checks for a Mac and private image inputs. The other checks can
+run independently. The ARM64 pixel test, charger bus model and synthetic partition
+tests do not establish device performance, electrical behavior or successful boot.
+The branch CI artifact ending in `_preflight.zip` checks the layout with writes
+disabled. It cannot install iOS or restore Android. Never wipe data for a preflight.
 
 ## App Store
 

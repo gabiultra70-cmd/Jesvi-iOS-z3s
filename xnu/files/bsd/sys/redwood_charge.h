@@ -83,6 +83,18 @@ rw_fast_wall(bool wired, bool data_host, unsigned type, unsigned polls,
         (type == 0 || type == 2 || type == 3);
 }
 
+static inline bool
+rw_measured_9v(int mv)
+{
+    return mv >= 8500 && mv <= 9500;
+}
+
+static inline bool
+rw_measured_5v(int mv)
+{
+    return mv >= 4500 && mv <= 5500;
+}
+
 /* VBYP and IIN are sampled before any changes to the charger. Only label
  * the mode after a new gauge sample independently confirms the 9 V rail. */
 static inline enum rw_charge_mode
@@ -96,7 +108,7 @@ rw_charge_status(bool wired, bool wireless, bool charging, bool full, bool host,
     if (guard == RW_FAST_THERMAL) return RW_CHARGE_THERMAL;
     if (!charging) return RW_CHARGE_PAUSED;
     if (host) return RW_CHARGE_HOST;
-    if (active && mv >= 8500 && mv <= 9500 && ma > 0) return pd ? RW_CHARGE_PD9 : RW_CHARGE_AFC9;
+    if (active && rw_measured_9v(mv) && ma > 0) return pd ? RW_CHARGE_PD9 : RW_CHARGE_AFC9;
     return RW_CHARGE_WIRED;
 }
 

@@ -106,7 +106,7 @@ static bool redwood_bbi2c_read_reg(int *b, unsigned addr, unsigned reg, uint8_t 
 
 static void unplug(void)
 {
-    charger_limits(false, 2500, 0, false);
+    charger_limits(false, 2500, 0, false, 0);
     assert(!plugged_polls && hv_state == HV_IDLE && !pd9_ma && !pd5_ma);
     assert(input_ma() == 900 && charge_ma() == 900);
     requests = resets = samples = 0;
@@ -125,7 +125,7 @@ static void poll(int bc, int battery, int charger, int port, bool charging)
     batt_deci = battery;
     chg_deci = charger;
     fast_guard = rw_fast_guard_next(fast_guard, battery, charger, port);
-    charger_limits(true, battery == INT32_MIN ? 2500 : battery * 10, bc, charging);
+    charger_limits(true, battery == INT32_MIN ? 2500 : battery * 10, bc, charging, adc == 6 ? 9000 : 5000);
 }
 
 static void normal(void) { poll(0x83, 250, 250, 250, true); }
@@ -135,6 +135,10 @@ static void connect(void)
     normal();
     assert(requests == 0);
     normal();
+    if (hv_state == HV_ACTIVE) {
+        assert(input_ma() <= 500 && charge_ma() <= 500);
+        normal(); /* New fuel gauge sample independent of the voltage request. */
+    }
 }
 
 int main(void)
@@ -215,7 +219,7 @@ int main(void)
     assert(hv_state == HV_FAULT && resets == 1 && adc == 6);
     normal(); normal();
     assert(requests == 1 && input_ma() <= 500 && charge_ma() <= 500);
-    unplug(); connect(); charger_limits(false, 2500, 0x83, false);
+    unplug(); connect(); charger_limits(false, 2500, 0x83, false, 9000);
     assert(hv_state == HV_FAULT && resets == 1 && input_ma() <= 500);
     unplug(); connect(); poll(-1, 520, 250, 250, true);
     assert(hv_state == HV_FAULT && input_ma() <= 500 && charge_ma() == 100);
@@ -223,6 +227,16 @@ int main(void)
     assert(!requests && hv_state == HV_FAULT && input_ma() <= 500);
     unplug(); adc = 7; connect();
     assert(!requests && hv_state == HV_FAULT && input_ma() <= 500);
+    unplug(); normal(); normal();
+    charger_limits(true, 2500, 0x83, true, 9100);
+    assert(!requests && hv_state == HV_FAULT && input_ma() <= 500);
+    unplug(); normal(); normal(); normal();
+    assert(requests == 1 && adc == 6 && input_ma() <= 500);
+    charger_limits(true, 2500, 0x83, true, 5200);
+    assert(hv_state == HV_FAULT && resets == 1 && input_ma() <= 500);
+    unplug(); connect();
+    charger_limits(true, 2500, 0x83, true, 10500);
+    assert(hv_state == HV_FAULT && resets == 1 && input_ma() <= 500);
     unplug(); ignored_limit = true; connect();
     assert(!ilim && !hv_on && !requests);
     puts("PASS: MAX77705 negotiation and fallback on a memory-only bus (PD, AFC, hosts, faults, thermal limits)");

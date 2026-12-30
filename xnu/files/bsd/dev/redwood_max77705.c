@@ -480,9 +480,10 @@ charger_write_limits(unsigned in_ma, unsigned cc_ma)
 }
 
 static void
-charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable)
+charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int gauge_mv)
 {
 	unsigned type, in_ma = 0, cc_ma = 0;
+	bool started_fast = hv_state == HV_ACTIVE;
 	bool host = redwood_usb_gadget_host();
 	bool warm_ok = temp_hundredths >= 1000 && temp_hundredths <= 4200;
 	bool fast_ok = warm_ok && (!bms_z3s || (fast_guard == RW_FAST_OK && chargeable));
@@ -518,7 +519,8 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable)
 	if (hv_on && hv_state == HV_ACTIVE) {
 		int adc = vbus_adc();
 
-		if (adc >= 8 || (bms_z3s && adc != 2 && adc != 6)) {
+		if (adc >= 8 || (bms_z3s && !((adc == 2 && rw_measured_5v(gauge_mv)) ||
+		    (adc == 6 && rw_measured_9v(gauge_mv))))) {
 			hv_back_to_5v("VBUS outside verified range");
 			hv_state = HV_FAULT;
 		} else if (bms_z3s && host) {
@@ -550,7 +552,7 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable)
 	}
 	if (hv_on && hv_state == HV_IDLE && fast_ok && rw_fast_wall(wired, host, type, plugged_polls, fast_guard)) {
 		bool requested = false;
-		if (bms_z3s && vbus_adc() != 2) {
+		if (bms_z3s && (!rw_measured_5v(gauge_mv) || vbus_adc() != 2)) {
 			hv_state = HV_FAULT;
 		} else if (hv_try(type, &requested)) {
 			hv_state = HV_ACTIVE;
@@ -644,6 +646,9 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable)
 	/* Thermal rules may lower the boot limits, never lift them during
 	 * a fault or while a connector or battery temperature is unavailable. */
 	bool waiting = hv_on && hv_state == HV_IDLE && !host && (type == 0 || type == 2 || type == 3);
+	/* The gauge is sampled before a voltage change. Retain the transition
+	 * limit for this poll until a fresh VBYP agrees with the MUIC ADC. */
+	if (bms_z3s && started_fast != (hv_state == HV_ACTIVE)) waiting = true;
 	if (bms_z3s && (!fast_ok || waiting || hv_state == HV_FAULT)) {
 		if (boot_c2 < 0 && !charger_write_limits(0, 0)) return;
 		unsigned boot_in = ((boot_c9 & 0x7fU) + 1) * 25;
@@ -744,8 +749,9 @@ poll_once(bool say)
 	if (bms_z3s) {
 		fast_guard = rw_fast_guard_next(fast_guard, batt_deci, chg_deci, usb_deci);
 	}
+	int input_mv = (int)((uint64_t)vbyp * 427246 / 1000000);
 	charger_limits(wired, temp_hundredths, bc,
-	    !(status & (1U << 3)) && charge_status(wired, d01) == PS_STATUS_CHARGING);
+	    !(status & (1U << 3)) && charge_status(wired, d01) == PS_STATUS_CHARGING, input_mv);
 
 	bzero(&b, sizeof(b));
 	b.size = sizeof(b);
@@ -770,7 +776,7 @@ poll_once(bool say)
 	}
 	if (bms_z3s) {
 		bool host = redwood_usb_gadget_host();
-		int mv = b.usb_voltage_uv / 1000, ma = b.usb_current_ua / 1000;
+		int mv = b.usb_voltage_uv / 1000, ma = iin == UINT16_MAX ? -1 : b.usb_current_ua / 1000;
 		int mode = rw_charge_status(wired, wireless, b.status == PS_STATUS_CHARGING,
 		    b.status == PS_STATUS_FULL, host, fast_guard, hv_state == HV_FAULT || !ilim,
 		    was_fast && hv_state == HV_ACTIVE && hv_on, hv_pd, mv, ma);
@@ -779,7 +785,8 @@ poll_once(bool say)
 			b.usb_type = mode == RW_CHARGE_PD9 ? 6 : host ? ((bc & 3) == 2 ? 3 : 1) :
 			    (bc & 3) == 3 ? 2 : (bc & 3) == 2 ? 3 : (bc & 3) == 1 ? 1 : 0;
 		}
-		charge_input_mw = wired && mv > 0 && ma >= 0 ? (int)((int64_t)mv * ma / 1000) : -1;
+		charge_input_mw = wired && (rw_measured_5v(mv) || rw_measured_9v(mv)) && ma >= 0 ?
+		    (int)((int64_t)mv * ma / 1000) : -1;
 		if (charge_mode != mode) {
 			m2m_klog('I', "DEV", "bms: z3s charge mode %d, input %d mV %d mA, temperature %d/%d/%d deci-C",
 			    mode, mv, ma, batt_c10_sysctl, chg_c10_sysctl, usb_c10_sysctl);
