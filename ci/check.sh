@@ -20,6 +20,8 @@ cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/bsd/sys tools/tests/gpu_poli
 "$test_dir/gpu-policy"
 cc -std=c11 -Wall -Wextra -Werror -iquote tools/mesa/redwood-drm tools/tests/prime_cache.c -o "$test_dir/prime-cache"
 "$test_dir/prime-cache"
+cc -std=c11 -Wall -Wextra -Werror -iquote userland/src tools/tests/tap_wake.c -o "$test_dir/tap-wake"
+"$test_dir/tap-wake"
 cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/iokit/Kernel tools/tests/vsync.c -o "$test_dir/vsync"
 "$test_dir/vsync"
 for period in 2 4; do

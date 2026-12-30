@@ -51,6 +51,7 @@
 
 #include "redwood_gl.h"
 #include "redwood_input.h"
+#include "redwood_tap_wake.h"
 
 /* the S20's sensors (src/inject_sensors.c): /dev/redwood-sensors into HID services */
 void redwood_sensors_early(void);
@@ -1422,64 +1423,7 @@ micros(uint64_t absolute)
  * move, and lift within TAP_WAKE_MS; its lift is what wakes the display. Nothing of it reaches
  * the event system.
  */
-#define TAP_WAKE_SIDE   0.08            /* of the width, each side: the curved glass a hand holds */
-#define TAP_WAKE_ENDS   0.04            /* of the height, top and bottom */
-#define TAP_WAKE_SLOP_X 0.05            /* of the width: about 3 mm */
-#define TAP_WAKE_SLOP_Y 0.025           /* of the height: about 4 mm */
-#define TAP_WAKE_MS     400
-
-static struct {
-	uint32_t down;                  /* the fingers down while the display is off */
-	int finger;                     /* the finger whose tap may wake it, -1 none */
-	const char *spoiled;            /* why it will not (NULL: it may) */
-	uint64_t at;
-	uint32_t x, y;
-} tap = { .finger = -1 };
-
-static bool
-tap_wakes(const struct redwood_touch *t)
-{
-	static unsigned said;
-	uint32_t bit = 1u << (t->finger & 31);
-	const char *why;
-	uint64_t ms;
-
-	if (t->type == REDWOOD_TOUCH_DOWN) {
-		if (tap.down != 0) {
-			tap.spoiled = "two fingers";
-		} else {
-			tap.finger = (int)t->finger;
-			tap.at = t->time;
-			tap.x = t->x;
-			tap.y = t->y;
-			tap.spoiled = t->x < TAP_WAKE_SIDE * 65535 || t->x > (1 - TAP_WAKE_SIDE) * 65535 ||
-			    t->y < TAP_WAKE_ENDS * 65535 || t->y > (1 - TAP_WAKE_ENDS) * 65535 ? "an edge" : NULL;
-		}
-		tap.down |= bit;
-		return false;
-	}
-	if ((int)t->finger != tap.finger) {
-		if (t->type == REDWOOD_TOUCH_UP) {
-			tap.down &= ~bit;
-		}
-		return false;
-	}
-	if ((double)(t->x > tap.x ? t->x - tap.x : tap.x - t->x) > TAP_WAKE_SLOP_X * 65535 ||
-	    (double)(t->y > tap.y ? t->y - tap.y : tap.y - t->y) > TAP_WAKE_SLOP_Y * 65535) {
-		tap.spoiled = tap.spoiled ? tap.spoiled : "moved";
-	}
-	if (t->type != REDWOOD_TOUCH_UP) {
-		return false;
-	}
-	tap.down &= ~bit;
-	tap.finger = -1;
-	ms = (micros(t->time) - micros(tap.at)) / 1000;
-	why = tap.spoiled ? tap.spoiled : ms > TAP_WAKE_MS ? "held" : NULL;
-	if (said++ < 200) {
-		say("redwood: input: tap to wake: %s (%llu ms)\n", why ? why : "wakes", (unsigned long long)ms);
-	}
-	return why == NULL;
-}
+#define TAP_WAKE_MS 400
 
 static void *
 input_thread(__unused void *arg)
@@ -1488,6 +1432,8 @@ input_thread(__unused void *arg)
 	IOHIDEventSystemClientRef client = NULL;
 	IOHIDServiceClientRef screen = NULL, buttons = NULL;
 	struct redwood_touch t;
+	struct rw_wake_tap tap = { 0 };
+	uint64_t tap_limit;
 	unsigned count = 0;
 	int device;
 
@@ -1500,6 +1446,7 @@ input_thread(__unused void *arg)
 			touch_latency = strstr(arguments, "touch_lat=1") != NULL;
 		}
 		mach_timebase_info(&timebase);
+		tap_limit = (uint64_t)TAP_WAKE_MS * 1000000 * timebase.denom / timebase.numer;
 	}
 	device = open(REDWOOD_TOUCH_DEVICE, O_RDONLY);
 	if (device < 0) {
@@ -1565,11 +1512,11 @@ input_thread(__unused void *arg)
 		} else if ((touch_mode & 0xff) == TOUCH_MODE_WAKE && buttons != NULL &&
 		    !(t.finger < MAX_FINGERS && fingers[t.finger].touching)) {
 			/*
-			 * The display is off and a tap is to wake it (tap_wakes() above). The lock button is
+			 * The display is off and a tap is to wake it (rw_tap_wakes()). The lock button is
 			 * what wakes it here. (A finger already down when the display went off still ends
 			 * through send_touch below.)
 			 */
-			if (tap_wakes(&t)) {
+			if (rw_tap_wakes(&tap, &t, tap_limit)) {
 				struct redwood_touch press = { .time = t.time, .type = REDWOOD_BUTTON_DOWN, .finger = REDWOOD_BUTTON_LOCK };
 
 				send_button(buttons, &press);
@@ -1578,8 +1525,7 @@ input_thread(__unused void *arg)
 			}
 		} else {
 			/* the display is on: forget the touches of its display-off time */
-			tap.down = 0;
-			tap.finger = -1;
+			if (tap.down) tap = (struct rw_wake_tap){ 0 };
 			send_touch(screen, &t);
 			if (touch_latency) {
 				say("tl: i %u posted %llu read %llu sent %llu\n", t.type, micros(t.time), micros(read_at),
