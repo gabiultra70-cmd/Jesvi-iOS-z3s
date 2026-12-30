@@ -8,7 +8,7 @@ import subprocess
 import zipfile
 from audit import SECRET
 from manage import ROOT, profile
-from twrp_package import META, device_config
+from twrp_package import META, device_config, restore_preflight_readme
 
 
 def audit_package(path):
@@ -32,13 +32,14 @@ def audit_package(path):
     if any(SECRET.search(data) for data in contents.values()):
         raise ValueError('possible credential in package; value redacted')
     config = json.loads(contents['installer.json'])
-    if config != device_config(profile(build['device']), 'restore', 'restore', False):
+    device = profile(build['device'])
+    if config != device_config(device, 'restore', 'restore', False):
         raise ValueError('Restore config differs from the measured non-writing profile')
     binary = contents['META-INF/com/google/android/update-binary']
     if binary[:6] != b'\x7fELF\x02\x01' or binary[18:20] != b'\xb7\x00':
         raise ValueError('recovery binary must be little-endian ARM64 ELF')
-    if 'HARDWARE QUALIFICATION PENDING' not in contents['README.txt'].decode():
-        raise ValueError('missing qualification disclosure')
+    if contents['README.txt'] != restore_preflight_readme(device).encode():
+        raise ValueError('unexpected preflight instructions')
     return {'path': path.name, 'sha256': sha, 'source_commit': build['source_commit'],
             'device': build['device'], 'writes_enabled': False,
             'entries': {n: hashlib.sha256(data).hexdigest() for n, data in sorted(contents.items())}}

@@ -6,7 +6,6 @@ names, contents, modes, symlink targets and explicit build options; not mtimes.
 Readers/writers serialize per key. Outputs must be regular files, never devices.
 """
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -56,6 +55,8 @@ class Cache:
 
     @contextlib.contextmanager
     def lock(self, key):
+        # Windows can audit a preflight ZIP without opening a POSIX build cache.
+        import fcntl
         if not re.fullmatch('[a-f0-9]{64}', key):
             raise ValueError('invalid cache key')
         with (self.root / (key + '.lock')).open('a') as f:

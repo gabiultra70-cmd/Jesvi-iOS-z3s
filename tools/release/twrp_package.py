@@ -12,7 +12,6 @@ import subprocess
 import tempfile
 import zipfile
 from cache import digest, fingerprint
-from go_toolchain import ensure, environment
 from manage import ROOT, profile, Y2S_FAMILY
 
 META = {'installer.json', 'README.txt',
@@ -61,6 +60,8 @@ def _check_output(output):
 
 def _build(output, config, files, readme, inventory, extra_build=None):
     """Cross-compile, assemble a stored ZIP, verify it with the same parser, publish."""
+    from go_toolchain import ensure, environment
+
     sources = _sources()
     source_key = fingerprint(sources, {})
     raw = (json.dumps(config, indent=2, sort_keys=True) + '\n').encode()
@@ -212,6 +213,16 @@ def package(bundle, output, mode='fresh', experimental=False):
     print(f'TWRP ZIP: {output}; writes={experimental}; hardware qualification pending')
 
 
+def restore_preflight_readme(device):
+    return (f'Restore preflight for {device["name"]} ({device["id"]})\n'
+            'HARDWARE QUALIFICATION PENDING\n\n'
+            'PREFLIGHT ONLY. Partition writes are disabled.\n'
+            'This ZIP checks the device and the Android partition layout in recovery.\n'
+            'It cannot install a ROM, restore Android, or recover personal data.\n'
+            'Leave all data and partitions intact. Do not wipe or format anything.\n'
+            'A successful check ends without a reboot. If it stops, save the error message.\n')
+
+
 def package_restore(device_id, output, experimental=False):
     """Jesvi-iOS-Restore: needs only the device profile (no Apple inputs)."""
     device = profile(device_id)
@@ -219,10 +230,14 @@ def package_restore(device_id, output, experimental=False):
         raise ValueError(f'{device_id}: no measured device profile yet (see docs/release/porting.md)')
     output = _check_output(output)
     config = device_config(device, 'restore', 'restore', experimental)
+    if not config['allow_writes']:
+        _build(output, config, {}, restore_preflight_readme(device), META)
+        print(f'Restore preflight ZIP {output} (writes disabled, hardware qualification pending)')
+        return
     readme = (f'Jesvi-iOS-Restore for {device["name"]} ({device["id"]}). Writes enabled: {experimental}.\n'
               'HARDWARE QUALIFICATION PENDING. Flash in TWRP (install TWRP with Odin first: iOS replaces it).\n'
               'Puts back Android\'s partition map in super (the copy saved at install time, otherwise the\n'
-              'measured stock layout) and clears the iOS data headers on userdata. ALL iOS DATA IS LOST.\n'
+              'device profile layout) and clears the iOS data headers on userdata. ALL iOS DATA IS LOST.\n'
               'Restore requires a Volume Up hold; its 45-second timeout cancels.\n'
               'Refuses to touch a super that already holds Android partitions. BOOT/TWRP/EFS untouched.\n'
               'Then, without rebooting: Wipe > Format Data (type yes), and flash any Android ROM ZIP\n'

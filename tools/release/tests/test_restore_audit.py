@@ -8,12 +8,30 @@ import unittest
 import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from restore_audit import audit_package
-from twrp_package import device_config
+from twrp_package import device_config, restore_preflight_readme
 from manage import ROOT, profile
 
 
 class RestoreAuditTests(unittest.TestCase):
-    def make(self, root, change=None, extra=False):
+    def test_z3s_restore_geometry(self):
+        config = device_config(profile('z3s'), 'restore', 'restore', False)
+        self.assertFalse(config['allow_writes'])
+        self.assertFalse(config['installer_validated'])
+        self.assertEqual(config['models'], ['SM-G988B'])
+        self.assertEqual(config['products'], ['z3s'])
+        # Inclusive 4 KiB LBAs measured on the 128 GB z3s. The optional
+        # up_param size needs separate confirmation in recovery.
+        ranges = {'boot': (31120, 46223), 'recovery': (46224, 63071),
+                  'super': (103424, 2407423), 'userdata': (2850304, 31232511)}
+        for name, (first, last) in ranges.items():
+            self.assertEqual(config['partitions'][name], (last - first + 1) * 4096)
+        self.assertEqual(config['stash_offset'], config['partitions']['super'] - (2 << 20))
+        self.assertEqual(config['android_super'], {
+            'metadata_max_size': 65536, 'metadata_slots': 2, 'logical_block_size': 4096,
+            'alignment': 1048576, 'first_logical_sector': 2048,
+            'groups': [{'name': 'group_basic', 'max_size': 9432989696}]})
+
+    def make(self, root, change=None, extra=False, instructions=None):
         path = root / 'restore_preflight.zip'
         config = device_config(profile('x1slte'), 'restore', 'restore', False)
         if change:
@@ -23,7 +41,7 @@ class RestoreAuditTests(unittest.TestCase):
         elf[18:20] = b'\xb7\x00'
         with zipfile.ZipFile(path, 'w') as z:
             z.writestr('installer.json', json.dumps(config))
-            z.writestr('README.txt', 'HARDWARE QUALIFICATION PENDING')
+            z.writestr('README.txt', instructions or restore_preflight_readme(profile('x1slte')))
             z.writestr('META-INF/com/google/android/update-binary', elf)
             z.writestr('META-INF/com/google/android/updater-script', '# native')
             if extra:
@@ -37,6 +55,17 @@ class RestoreAuditTests(unittest.TestCase):
     def test_exact_preflight_inventory(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertFalse(audit_package(self.make(Path(d)))['writes_enabled'])
+
+    def test_preflight_has_no_destructive_directions(self):
+        instructions = restore_preflight_readme(profile('z3s'))
+        self.assertIn('PREFLIGHT ONLY', instructions)
+        self.assertIn('Do not wipe or format anything', instructions)
+        for phrase in ('Wipe >', 'Format Data', 'Volume Up', 'Odin'):
+            self.assertNotIn(phrase, instructions)
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError, 'instructions'):
+                audit_package(self.make(Path(d), instructions=restore_preflight_readme(profile('x1slte'))
+                                        + 'Wipe > Format Data'))
 
     def test_rejects_extra_firmware_even_with_valid_checksums(self):
         with tempfile.TemporaryDirectory() as d:
