@@ -8,6 +8,9 @@ mkdir -p "$output"
 cc -std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -iquote userland/src -DRW_EAGL_WRAP_PERIOD=2 \
     tools/tests/eagl_surface.c -o "$output/eagl-surface"
 "$output/eagl-surface"
+cc -std=c11 -O1 -UNDEBUG -Wall -Wextra -Werror -iquote userland/src \
+    tools/tests/biplanar.c -o "$output/biplanar"
+"$output/biplanar"
 python3 tools/power/test_efficiency.py
 python3 tools/tests/test_z3s_standby.py
 sdk=$(xcrun --sdk iphoneos --show-sdk-path)

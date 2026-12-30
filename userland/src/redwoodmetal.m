@@ -1,4 +1,5 @@
 #include "metal_argument_indices.h"
+#include "redwood_biplanar.h"
 /*
  * The device object of a Metal driver for this port, as a real library.
  *
@@ -5120,74 +5121,6 @@ rw_note_view(const struct rwa_texture_shape *from, NSUInteger format, NSUInteger
 	[self redwoodCopySurface];
 }
 
-/* One 4:2:0 surface (plane 0 Y, plane 1 interleaved Cb Cr at half size each way) into RGBA8
- * pixels r = Cr, g = Y, b = Cb, a = 255, the chroma filtered as an Apple GPU does it: chroma
- * sample k sits between luma 2k and 2k+1, so luma 2k takes 1/4 of k-1 and 3/4 of k, luma 2k+1
- * 3/4 of k and 1/4 of k+1, edges clamped; both directions, rounded to the nearest. */
-/*
- * Format 500 (YCbCr to RGB over a 4:2:0 surface), as an Apple M4 computes it (~/s20-probes/f500 on
- * the Mac, 13 December; fitted to within 0.12/255 over independent Y, Cb and Cr): the chroma filtered
- * as for format 540 above, then R = kY Y + kRCr Cr + cR, G = kY Y + kGCb Cb + kGCr Cr + cG,
- * B = kY Y + kBCb Cb + cB, in 0-255 units. BT.601 unless the surface's IOSurfaceYCbCrMatrix says
- * ITU_R_709_2; video range for 420v, full range for 420f (whose chroma Apple scales by 255/256).
- * Order: kY, kRCr, cR, kGCb, kGCr, cG, kBCb, cB.
- */
-static const float rw_ycbcr_to_rgb[4][8] = {
-	{ 1.1644f, 1.5956f, -222.72f, -0.3913f, -0.8131f, 135.56f, 2.0176f, -277.06f },   /* 601 video */
-	{ 1.0000f, 1.3961f, -178.57f, -0.3426f, -0.7114f, 134.88f, 1.7653f, -226.10f },   /* 601 full */
-	{ 1.1644f, 1.7928f, -248.10f, -0.2133f, -0.5328f,  76.88f, 2.1122f, -289.00f },   /* 709 video */
-	{ 1.0000f, 1.5686f, -200.72f, -0.1863f, -0.4663f,  83.53f, 1.8481f, -236.53f },   /* 709 full */
-};
-
-static inline uint8_t
-rw_u8(float v)
-{
-	return v <= 0.0f ? 0 : v >= 255.0f ? 255 : (uint8_t)(v + 0.5f);
-}
-
-static void
-rw_biplanar_to_rgba(uint8_t *out, unsigned width, unsigned height, const uint8_t *luma, size_t luma_row,
-		    const uint8_t *chroma, size_t chroma_row, unsigned chroma_width, unsigned chroma_height,
-		    int matrix)
-{
-	const float *m = matrix >= 1 && matrix <= 4 ? rw_ycbcr_to_rgb[matrix - 1] : NULL;
-
-	for (unsigned y = 0; y < height; y++) {
-		unsigned k = y >> 1;
-		int ya = (y & 1) ? (int)k + 1 : (int)k - 1, yb = (int)k;   /* `ya` weight 1, `yb` weight 3 */
-		if (ya < 0) ya = 0;
-		if (ya >= (int)chroma_height) ya = (int)chroma_height - 1;
-		if (yb >= (int)chroma_height) yb = (int)chroma_height - 1;
-		const uint8_t *cn = chroma + (size_t)yb * chroma_row, *cf = chroma + (size_t)ya * chroma_row;
-		const uint8_t *l = luma + (size_t)y * luma_row;
-		uint8_t *o = out + (size_t)y * width * 4;
-
-		for (unsigned x = 0; x < width; x++) {
-			unsigned j = x >> 1;
-			int xa = (x & 1) ? (int)j + 1 : (int)j - 1, xb = (int)j;
-			if (xa < 0) xa = 0;
-			if (xa >= (int)chroma_width) xa = (int)chroma_width - 1;
-			if (xb >= (int)chroma_width) xb = (int)chroma_width - 1;
-			unsigned v[2];
-			for (unsigned c = 0; c < 2; c++) {
-				v[c] = 9u * cn[2 * xb + c] + 3u * cn[2 * xa + c] + 3u * cf[2 * xb + c] + cf[2 * xa + c];
-			}
-			if (m == NULL) {
-				o[2] = (uint8_t)((v[0] + 8) >> 4);   /* Cb -> b */
-				o[0] = (uint8_t)((v[1] + 8) >> 4);   /* Cr -> r */
-				o[1] = l[x];
-			} else {
-				float yy = m[0] * l[x], cb = v[0] * (1.0f / 16), cr = v[1] * (1.0f / 16);
-				o[0] = rw_u8(yy + m[1] * cr + m[2]);
-				o[1] = rw_u8(yy + m[3] * cb + m[4] * cr + m[5]);
-				o[2] = rw_u8(yy + m[6] * cb + m[7]);
-			}
-			o[3] = 255;
-			o += 4;
-		}
-	}
-}
-
 - (void)redwoodRefreshBiplanarRGB
 {
 	static uint32_t (*get_seed)(void *);
@@ -5217,7 +5150,9 @@ rw_biplanar_to_rgba(uint8_t *out, unsigned width, unsigned height, const uint8_t
 		return;
 	}
 	if (_biplanarPixels == NULL) {
-		_biplanarPixels = malloc((size_t)_shape.width * _shape.height * 4);
+		size_t bytes = rw_rgba_size(_shape.width, _shape.height);
+		if (!bytes) return;
+		_biplanarPixels = malloc(bytes);
 		if (_biplanarPixels == NULL) {
 			return;
 		}
@@ -5226,29 +5161,34 @@ rw_biplanar_to_rgba(uint8_t *out, unsigned width, unsigned height, const uint8_t
 		RW_AGAIN('E', "SURF", "an RGB8_420_2P surface could not be locked for reading\n");
 		return;
 	}
-	uint64_t t_copy = rw_now_ns();
+	uint64_t t_copy = RW_METAL_PERF ? rw_now_ns() : 0;
 	const uint8_t *luma = base_of_plane(_iosurface, 0), *chroma = base_of_plane(_iosurface, 1);
-	unsigned cw = (unsigned)w_of_plane(_iosurface, 1), ch = (unsigned)h_of_plane(_iosurface, 1);
-
-	if (luma != NULL && chroma != NULL && cw > 0 && ch > 0) {
-		rw_biplanar_to_rgba(_biplanarPixels, _shape.width, _shape.height, luma, row_of_plane(_iosurface, 0),
-				    chroma, row_of_plane(_iosurface, 1), cw, ch, _biplanarMatrix);
-	}
+	bool converted = _shape.width <= w_of_plane(_iosurface, 0) && _shape.height <= h_of_plane(_iosurface, 0) &&
+	    rw_biplanar_to_rgba(_biplanarPixels, _shape.width, _shape.height, luma, row_of_plane(_iosurface, 0),
+	        chroma, row_of_plane(_iosurface, 1), w_of_plane(_iosurface, 1), h_of_plane(_iosurface, 1),
+	        _biplanarMatrix);
 	unlock(_iosurface, 1, NULL);
+	if (!converted) {
+		RW_AGAIN('E', "SURF", "a two-plane texture has an invalid layout\n");
+		return;
+	}
 	const unsigned origin[3] = { 0, 0, 0 };
 	const unsigned size[3] = { _shape.width, _shape.height, 1 };
 
 	if (mesa.texture_write(_texture, 0, 0, origin, size, _biplanarPixels, (size_t)_shape.width * 4, why,
 	    sizeof(why)) != 0) {
 		RW_AGAIN('E', "SURF", "an RGB8_420_2P surface could not be written into its texture: %s\n", why);
+		return; /* Keep the old seed so the next refresh retries this upload. */
 	}
 	_copySeed = seed;
 	_copiedOnce = YES;
-	pthread_mutex_lock(&rw_stats_lock);
-	rw_perf.copies++;
-	rw_perf.copy_bytes += (uint64_t)_shape.width * _shape.height * 4;
-	rw_perf.copy_ns += rw_now_ns() - t_copy;
-	pthread_mutex_unlock(&rw_stats_lock);
+	if (RW_METAL_PERF) {
+		pthread_mutex_lock(&rw_stats_lock);
+		rw_perf.copies++;
+		rw_perf.copy_bytes += (uint64_t)_shape.width * _shape.height * 4;
+		rw_perf.copy_ns += rw_now_ns() - t_copy;
+		pthread_mutex_unlock(&rw_stats_lock);
+	}
 }
 
 - (void)redwoodRefreshCopy
@@ -5297,15 +5237,18 @@ rw_biplanar_to_rgba(uint8_t *out, unsigned width, unsigned height, const uint8_t
 	int planar = plane_count != NULL && base_of_plane != NULL && row_of_plane != NULL && plane_count(_iosurface) > 0;
 	const void *base = planar ? base_of_plane(_iosurface, _iosurfacePlane) : base_of(_iosurface);
 	size_t row = planar ? row_of_plane(_iosurface, _iosurfacePlane) : row_of(_iosurface);
-	uint64_t t_copy = rw_now_ns();
+	uint64_t t_copy = RW_METAL_PERF ? rw_now_ns() : 0;
 	const unsigned origin[3] = { 0, 0, 0 };
 	const unsigned size[3] = { _shape.width, _shape.height, 1 };
 
-	if (base != NULL && mesa.texture_write(_texture, 0, 0, origin, size, base, row, why,
-	    sizeof(why)) != 0) {
-		RW_AGAIN('E', "SURF", "a copied surface could not be written into its texture: %s\n", why);
-	}
+	bool uploaded = base && row && mesa.texture_write(_texture, 0, 0, origin, size, base, row, why,
+	    sizeof(why)) == 0;
 	unlock(_iosurface, 1, NULL);
+	if (!uploaded) {
+		RW_AGAIN('E', "SURF", "a copied surface could not be written into its texture: %s\n",
+		    base && row ? why : "missing pixels");
+		return;
+	}
 	_copySeed = seed;
 	_copiedOnce = YES;
 	if (RW_METAL_PERF) {

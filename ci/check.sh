@@ -22,6 +22,8 @@ cc -std=c11 -Wall -Wextra -Werror -iquote tools/mesa/redwood-drm tools/tests/pri
 "$test_dir/prime-cache"
 cc -std=c11 -Wall -Wextra -Werror -iquote userland/src tools/tests/tap_wake.c -o "$test_dir/tap-wake"
 "$test_dir/tap-wake"
+cc -std=c11 -O1 -UNDEBUG -Wall -Wextra -Werror -iquote userland/src tools/tests/biplanar.c -o "$test_dir/biplanar"
+"$test_dir/biplanar"
 cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/iokit/Kernel tools/tests/vsync.c -o "$test_dir/vsync"
 "$test_dir/vsync"
 for period in 2 4; do
