@@ -47,11 +47,25 @@ set -e
 VERSION=25.0.7
 SHA256=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-source "$ROOT/xnu/xnu-env.sh"
-B=$ROOT/xnu-deps/build/mesa
-SDK=$THEOS/sdks/iPhoneOS16.5.sdk
-CC=$ROOT/xnu-deps/host/bin/xnu-clang
-[ "$(uname -s)" != Darwin ] || [ ! -x $ROOT/xnu-deps/host-macos/bin/xnu-clang ] || CC=$ROOT/xnu-deps/host-macos/bin/xnu-clang     # (y2sios's macOS layer when present; else legacy's Darwin-aware host/bin/xnu-clang)
+if [ "${1:-}" = --macos-test ]; then
+	# Compile the actual Panfrost, OSMesa and AIR sources with Xcode on an
+	# ARM Mac. Keep host outputs separate from every phone build directory.
+	[ "$(uname -s)/$(uname -m)" = Darwin/arm64 ] || exit 1
+	B=$ROOT/.cache/mesa-macos-test
+	SDK=$(xcrun --sdk macosx --show-sdk-path)
+	CC=$(xcrun --sdk macosx --find clang)
+	DRIVERS=softpipe,panfrost
+	subsystem=macos
+	binprefix=
+else
+	source "$ROOT/xnu/xnu-env.sh"
+	B=$ROOT/xnu-deps/build/mesa
+	SDK=$THEOS/sdks/iPhoneOS16.5.sdk
+	CC=$ROOT/xnu-deps/host/bin/xnu-clang
+	[ "$(uname -s)" != Darwin ] || [ ! -x $ROOT/xnu-deps/host-macos/bin/xnu-clang ] || CC=$ROOT/xnu-deps/host-macos/bin/xnu-clang
+	subsystem=ios
+	binprefix=llvm-
+fi
 mkdir -p "$B/out"
 cd "$B"
 
@@ -97,14 +111,14 @@ cat > cross.ini <<INI
 c = ['$CC', '-arch', 'arm64', '-isysroot', '$SDK']
 cpp = ['$CC++', '-arch', 'arm64', '-isysroot', '$SDK', '-fuse-cxa-atexit']
 objc = ['$CC', '-arch', 'arm64', '-isysroot', '$SDK']
-ar = 'llvm-ar'
-ranlib = 'llvm-ranlib'
-strip = 'llvm-strip'
+ar = '${binprefix}ar'
+ranlib = '${binprefix}ranlib'
+strip = '${binprefix}strip'
 pkg-config = 'false'
 
 [host_machine]
 system = 'darwin'
-subsystem = 'ios'
+subsystem = '$subsystem'
 cpu_family = 'aarch64'
 cpu = 'arm64'
 endian = 'little'
@@ -122,6 +136,16 @@ BUILD=build-${DRIVERS//,/-}
 	-Dlibunwind=disabled -Dglvnd=disabled -Dvideo-codecs= -Dtools= -Dgallium-vdpau=disabled -Dgallium-va=disabled \
 	-Dgallium-xa=disabled -Dlmsensors=disabled -Dbuild-tests=false > meson-setup.log
 [ -z "${CONFIGURE_ONLY:-}" ] || exit 0
+if [ "${1:-}" = --macos-test ]; then
+	OSMESA=src/gallium/targets/osmesa/libOSMesa.8.dylib
+	AIRDIR=src/gallium/drivers/panfrost
+	ninja -j "${JOBS:-4}" -C "$BUILD" "$OSMESA" "$AIRDIR/libredwoodair.dylib" "$AIRDIR/air_run" > ninja.log
+	nm -gU "$BUILD/$OSMESA" | awk '$3 ~ /^_gl/ { print substr($3, 2) }' > out/exported-gl.txt
+	test -s out/exported-gl.txt
+	cp "mesa-$VERSION/src/mapi/glapi/registry/gl.xml" out/gl.xml
+	echo "Compiled macOS arm64 OSMesa, Panfrost and AIR with $(wc -l < out/exported-gl.txt) GL exports"
+	exit 0
+fi
 ninja -j "${JOBS:-4}" -C $BUILD > ninja.log
 # air_run draws with a translated Metal shader and reads the pixels back; it is
 # the only way to find out whether the Adreno takes work that did not come from

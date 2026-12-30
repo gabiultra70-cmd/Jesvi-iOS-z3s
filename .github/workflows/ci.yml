@@ -16,9 +16,8 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: bash ci/check.sh
+      - run: make check
       - run: bash ci/check-recovery.sh
-      - run: python3 tools/release/audit.py --output out/publication-audit.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: publication-audit
@@ -36,7 +35,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Build restore ZIPs for every measured target
+        if: ${{ !startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-') }}
         run: ./build.sh release --set OUTPUTS=restore --set WRITES=false --set OUT=dist/ci
+      - name: Build only the read-only z3s Restore preflight
+        if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+        run: |
+          ./build.sh release --set TARGETS=z3s --set OUTPUTS=restore --set WRITES=false \
+            --set VERSION=2.0.0-ios16-check --set OUT=dist/ci
       - name: Audit the exact firmware-free Restore preflight packages
         run: python3 tools/release/restore_audit.py dist/ci
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -46,6 +51,8 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   kernel:
+    # This job builds the x1slte kernel. S20 Ultra branches use the checks below.
+    if: ${{ !startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-') }}
     needs: checks
     runs-on: macos-15
     timeout-minutes: 60
@@ -95,3 +102,56 @@ jobs:
             out/kernel/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
+  z3s-graphics:
+    if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Report macOS tools and image prerequisites separately
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out/z3s
+          python3 tools/release/manage.py doctor --device z3s
+          status=0
+          make doctor DEVICE=z3s >out/z3s/doctor.txt 2>&1 || status=$?
+          cat out/z3s/doctor.txt
+          echo "$status" >out/z3s/doctor.exit
+          if [ "$status" -ne 0 ]; then
+            test "$status" = 2
+            grep -q '^BLOCKED: missing private/local input:' out/z3s/doctor.txt
+            if grep '^BLOCKED:' out/z3s/doctor.txt | grep -v '^BLOCKED: missing private/local input:'; then
+              exit 1
+            fi
+            echo "::warning::Image doctor blocked on private inputs. The host checks do not build a ROM."
+            cat out/z3s/doctor.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Build the graphics stack on Apple Silicon and compile iOS test clients
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          brew install coreutils gpatch bison flex
+          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix gpatch)/libexec/gnubin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+          bash ci/check-z3s-graphics.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: z3s-image-prerequisites
+          path: out/z3s/doctor.*
+          retention-days: 7
+  z3s-air:
+    if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Exercise Metal shader translation on Mesa softpipe
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bison flex glslang-tools libdrm-dev llvm meson ninja-build python3-venv
+          bash ci/check-z3s-air.sh
