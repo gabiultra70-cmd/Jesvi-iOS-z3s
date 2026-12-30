@@ -16,6 +16,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Record Linux image prerequisites for the z3s branch
+        if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+        run: |
+          mkdir -p out/z3s
+          status=0
+          make doctor DEVICE=z3s >out/z3s/linux-doctor.txt 2>&1 || status=$?
+          cat out/z3s/linux-doctor.txt
+          echo "Image doctor exit $status"
+          test "$status" = 2
+          grep -q '^BLOCKED: the release build adapter currently requires macOS$' out/z3s/linux-doctor.txt
+          if grep '^BLOCKED:' out/z3s/linux-doctor.txt | grep -Ev '^BLOCKED: (the release build adapter currently requires macOS$|missing private/local input:)'; then
+            exit 1
+          fi
       - run: make check
       - run: bash ci/check-recovery.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -104,6 +117,7 @@ jobs:
           retention-days: 7
   z3s-graphics:
     if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+    needs: checks
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -153,5 +167,5 @@ jobs:
       - name: Exercise Metal shader translation on Mesa softpipe
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bison flex glslang-tools libdrm-dev llvm meson ninja-build python3-venv
+          sudo apt-get install -y --no-install-recommends bison flex libdrm-dev llvm meson ninja-build python3-venv
           bash ci/check-z3s-air.sh

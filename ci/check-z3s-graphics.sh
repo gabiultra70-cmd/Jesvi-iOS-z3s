@@ -27,7 +27,7 @@ done
 # SDK does not expose the driver's full private IOKit interface.
 mac=$(xcrun --sdk macosx --show-sdk-path)
 flags=(-arch arm64 -isysroot "$mac" -O1 -DRW_METAL_PERF=0 -DRW_EAGL_WRAP_PERIOD=2)
-for name in redwoodmetal.m redwooddrawable.m gl_osmesa.c; do
+for name in redwoodmetal.m redwooddrawable.m gl_osmesa.c mali_test.c; do
     xcrun --sdk macosx clang "${flags[@]}" -c "userland/src/$name" -o "$output/$name.o"
 done
 bash tools/mk-mesa.sh --macos-test || {

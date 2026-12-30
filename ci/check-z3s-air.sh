@@ -10,6 +10,7 @@ bash tools/air/mk-host.sh || {
     exit 1
 }
 llvm-as tools/air/nestedret.ll -o "$work/nestedret.bc"
+bash tools/air/argbufruncheck.sh
 "$work"/build/src/gallium/drivers/freedreno/air_run --zero --buffer 0@0=0000003f \
     "$work/nestedret.bc" | tee "$work/nestedret.txt"
 python3 - "$work/nestedret.txt" <<'PY'
