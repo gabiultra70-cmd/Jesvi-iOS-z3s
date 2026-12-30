@@ -5,6 +5,7 @@
 #include <sys/sysctl.h>
 #include <sys/mount.h>
 #include <dlfcn.h>
+#include "../../xnu/files/bsd/sys/redwood_charge.h"
 #import "still_wallpaper.h"
 #import "tweak_entry.h"
 
@@ -93,8 +94,36 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
     int value = 0;
     size_t size = sizeof(value);
     if (sysctlbyname("kern.redwood.batt_temp", &value, &size, NULL, 0) || size != sizeof(value) ||
-        value == -999 || !value) return @"Unavailable";
+        value == -999) return @"Unavailable";
     return [NSString stringWithFormat:@"%.1f °C", value / 10.0];
+}
+
+- (NSString *)chargingStatus
+{
+    int value = RW_CHARGE_UNKNOWN;
+    size_t size = sizeof(value);
+    if (sysctlbyname("kern.redwood.charge_mode", &value, &size, NULL, 0) || size != sizeof(value))
+        return @"Unavailable";
+    NSString *label;
+    switch (value) {
+        case RW_CHARGE_UNPLUGGED: return @"Unplugged";
+        case RW_CHARGE_WIRELESS: return @"Wireless";
+        case RW_CHARGE_FULL: return @"Full";
+        case RW_CHARGE_PAUSED: return @"Connected, paused";
+        case RW_CHARGE_WIRED: label = @"Wired"; break;
+        case RW_CHARGE_HOST: label = @"USB host"; break;
+        case RW_CHARGE_PD9: label = @"Fast charging (USB PD)"; break;
+        case RW_CHARGE_AFC9: label = @"Fast charging (AFC)"; break;
+        case RW_CHARGE_THERMAL: label = @"Temperature limited"; break;
+        case RW_CHARGE_NO_SENSOR: return @"Temperature unavailable";
+        case RW_CHARGE_FAULT: return @"Fast charging unavailable";
+        default: return @"Unavailable";
+    }
+    int mw = -1;
+    size = sizeof(mw);
+    if (sysctlbyname("kern.redwood.charge_input_mw", &mw, &size, NULL, 0) ||
+        size != sizeof(mw) || mw < 0) return label;
+    return [NSString stringWithFormat:@"%@ · %.1f W input", label, mw / 1000.0];
 }
 
 - (NSString *)thermalPressure
@@ -117,8 +146,8 @@ static PSSpecifier *rwGroup(NSString *title, NSString *footer)
     // Take a snapshot once. No callback from a disappearing cell should
     // need the pane controller after the user swipes back.
     NSString *device = [NSString stringWithFormat:
-        @"Battery temperature  %@\nData volume  %@\nThermal pressure  %@\n\nChoose Wallpaper above to set a still image.",
-        [self batteryTemperature], [self dataVolumeSpace], [self thermalPressure]];
+        @"Charging  %@\nBattery temperature  %@\nData volume  %@\nThermal pressure  %@\n\nChoose Wallpaper above to set a still image.",
+        [self chargingStatus], [self batteryTemperature], [self dataVolumeSpace], [self thermalPressure]];
     NSMutableArray *rows = [NSMutableArray arrayWithObject:
         rwGroup(@"Device", device)];
     NSString *base = @"/var/jb/Library/PreferenceLoader/Preferences";

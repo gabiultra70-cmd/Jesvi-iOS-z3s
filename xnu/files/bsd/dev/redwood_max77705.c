@@ -1,10 +1,10 @@
 /*
- * The Galaxy S20+'s (y2s, Exynos 990) battery: the MAX77705's fuel gauge and charger, read over
+ * The Exynos 990 battery service for the MAX77705 fuel gauge and charger, over
  * I2C bit-banged on the pins of HSI2C_7 (gpp1-6 SCL, gpp1-7 SDA: bsd/dev/redwood_bbi2c.c), and
  * handed to iOS as the power source (redwood_battery_report() -> iokit/Kernel/RedwoodBattery.cpp).
  *
- * READ ONLY. The MAX77705 charges by itself with what the bootloader set; nothing is ever written
- * to it here (a wrong charger setting could stop the charging, or worse).
+ * The gauge is read-only. The charger watchdog, current limits and 9 V
+ * negotiation are controlled separately. z3s uses its own ADC calibration.
  *
  * From Samsung's Exynos 990 kernel (drivers/mfd/max77705.c, drivers/battery_v2/max77705_*.c,
  * include/linux/mfd/max77705-private.h) and the phone's device tree (max77705@66 on hsi2c_7,
@@ -36,6 +36,7 @@
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 #include <sys/redwood_bbi2c.h>
+#include <sys/redwood_charge.h>
 #include <sys/redwood_input.h>
 #include <sys/redwood_m2m.h>
 #include <sys/systm.h>
@@ -56,7 +57,8 @@ static const uint16_t bat_adc[] = { 0x13a, 0x16c, 0x1a5, 0x1e9, 0x23a, 0x29a, 0x
 static const uint16_t usb_adc[] = { 0x113, 0x150, 0x19f, 0x1e3, 0x227, 0x29b, 0x2fc, 0x387, 0x41e, 0x4a5, 0x568, 0x627,
 	0x6fb, 0x7fa, 0x8d7, 0x9bc, 0xaa3, 0xb79, 0xc37, 0xced, 0xd87, 0xdfa, 0xe5e };   /* also the charger's */
 /* 90.0 C down to -20.0 C in 5 C steps, for both tables */
-#define TEMP_TOP_DECI           900
+static uint32_t bms_z3s;
+static enum rw_fast_guard fast_guard;
 static int32_t batt_deci = INT32_MIN, chg_deci = INT32_MIN, usb_deci = INT32_MIN;      /* 0.1 C; MIN: unknown */
 static uint32_t adc_raw[3];
 
@@ -79,24 +81,6 @@ adc_read(unsigned ch)
 	return -1;
 }
 
-static int32_t
-adc_to_deci(int raw, const uint16_t *t)
-{
-	if (raw < 0) {
-		return INT32_MIN;
-	}
-	if (raw <= t[0]) {
-		return TEMP_TOP_DECI;
-	}
-	for (int i = 1; i < 23; i++) {
-		if (raw <= t[i]) {
-			/* between t[i-1] (warmer) and t[i] (5 C cooler) */
-			return TEMP_TOP_DECI - 50 * (i - 1) - (int32_t)(50 * (raw - t[i - 1]) / (t[i] - t[i - 1]));
-		}
-	}
-	return TEMP_TOP_DECI - 50 * 22;
-}
-
 static void
 thermistors_read(void)
 {
@@ -111,13 +95,21 @@ thermistors_read(void)
 		adc[0] = 0x2U;
 		adc[4] = 0;                     /* INT_EN: polled, no interrupt */
 	}
-	r = adc_read(4); adc_raw[0] = (uint32_t)r; batt_deci = adc_to_deci(r, bat_adc);
-	r = adc_read(3); adc_raw[1] = (uint32_t)r; chg_deci = adc_to_deci(r, usb_adc);
-	r = adc_read(1); adc_raw[2] = (uint32_t)r; usb_deci = adc_to_deci(r, usb_adc);
+	r = adc_read(4); adc_raw[0] = (uint32_t)r;
+	batt_deci = rw_adc_to_deci(r, bms_z3s ? rw_z3s_batt_adc : bat_adc);
+	r = adc_read(3); adc_raw[1] = (uint32_t)r;
+	chg_deci = rw_adc_to_deci(r, bms_z3s ? rw_z3s_chg_adc : usb_adc);
+	r = adc_read(1); adc_raw[2] = (uint32_t)r;
+	usb_deci = rw_adc_to_deci(r, bms_z3s ? rw_z3s_usb_adc : usb_adc);
 }
 
 static int batt_c10_sysctl, chg_c10_sysctl, usb_c10_sysctl;
+static int charge_mode, charge_input_mw = -1;
 SYSCTL_DECL(_kern_redwood);
+SYSCTL_INT(_kern_redwood, OID_AUTO, charge_mode, CTLFLAG_RD | CTLFLAG_LOCKED, &charge_mode, 0,
+    "Measured z3s wired charge mode (enum rw_charge_mode)");
+SYSCTL_INT(_kern_redwood, OID_AUTO, charge_input_mw, CTLFLAG_RD | CTLFLAG_LOCKED, &charge_input_mw, 0,
+    "Measured wired input power in mW, -1 if unavailable");
 SYSCTL_INT(_kern_redwood, OID_AUTO, batt_temp, CTLFLAG_RD | CTLFLAG_LOCKED, &batt_c10_sysctl, 0, "battery thermistor, 0.1 C");
 SYSCTL_INT(_kern_redwood, OID_AUTO, chg_temp, CTLFLAG_RD | CTLFLAG_LOCKED, &chg_c10_sysctl, 0, "charger thermistor, 0.1 C");
 SYSCTL_INT(_kern_redwood, OID_AUTO, usb_temp, CTLFLAG_RD | CTLFLAG_LOCKED, &usb_c10_sysctl, 0, "USB port thermistor, 0.1 C");
@@ -233,12 +225,9 @@ status_name(int status)
  * bms_ilim=1 (x1slte, 2026-11-06): the bootloader leaves the charger at 900 mA in (CNFG_09 0x23) and 900 mA
  * into the battery (CNFG_02 0x52), which is what iOS draws while awake: the battery gained nothing. As
  * Samsung's driver does once the cable is known (max77705_set_input_current / _set_charge_current, the
- * values from the phone's dtbo cable-info: TA 1650 mA in, CDP 1500 mA in), the input limit is raised
- * for a wall charger or a charging host. The charge current is kept at 1500 mA, below Samsung's 3150:
- * Samsung's software watches the battery's temperature and steps the current down, and this kernel does
- * not, so it stays at the bootloader's values outside 10..42 C. A USB host, no cable or a temperature
- * outside the range gets the bootloader's own values back. Every write is read back; on a mismatch the
- * feature switches itself off.
+ * values from the phone's dtbo cable-info: TA 1650 mA in, CDP 1500 mA in), the input limit can be
+ * raised on a known cable. The battery, charger and port sensors gate the z3s fast-charge path.
+ * Programmed limits are read back. A mismatch disables all further increases.
  */
 /*
  * bms_hv=1 (x1slte, 2026-11-06): 9 V charging, as Samsung's kernel does it through the MAX77705's USB-C firmware (the
@@ -254,9 +243,9 @@ status_name(int status)
  *   USBC_STATUS1 (0x06) bits 7:4: VBUS's ADC (2 = 4.5-5.5 V, 6 = 8.5-9.5 V, 7 = 9.5-10.5 V, 8+ = over 10.5 V).
  * Samsung's numbers for this phone (dtbo battery/cable-info): pre_afc_input_current 500 mA while VBUS changes, HV TA
  * input 1650 mA, pd_charging_charge_power 15000 mW (so 1650 mA at 9 V), max_input_voltage 9000 mV. The charge current
- * on 9 V is 2500 mA between 15 and 40 C (Samsung's goes to 3150 with its temperature steps, which this kernel lacks),
- * 1500 mA otherwise, and outside 10..42 C the phone asks for 5 V back. Over 10.5 V on VBUS: 5 V asked for, bootloader
- * limits, and no 9 V again until the cable is replugged. Two failed tries per plug-in.
+ * on 9 V is at most 2500 mA. The z3s window and rearm margins are in redwood_charge.h.
+ * z3s requires a verified 5 V starting point and a stable 9 V response. A failed
+ * transition inhibits any further requests until the cable is unplugged.
  */
 #define MUIC_UIC_INT            0x02U
 #define  UIC_INT_APCMDRES       0x80U
@@ -314,20 +303,23 @@ vbus_adc(void)
 	return redwood_bbi2c_read_reg(&bus, MUIC_ADDR, MUIC_USBC_STATUS1, &st1, 1) ? (int)VBADC(st1) : -1;
 }
 
-static void charger_write_limits(unsigned in_ma, unsigned cc_ma);
+static bool charger_write_limits(unsigned in_ma, unsigned cc_ma);
 
-/* VBUS between 8.5 and 10.5 V within 3 s */
+/* z3s needs two consecutive 8.5-9.5 V samples within 3 s. */
 static bool
 hv_wait_9v(void)
 {
 	int adc = -1;
+	unsigned stable = 0;
 
 	for (unsigned ms = 0; ms < 3000; ms += 100) {
 		adc = vbus_adc();
-		if (adc == 6 || adc == 7) {
-			return true;
+		if (adc == 6 || (!bms_z3s && adc == 7)) {
+			if (!bms_z3s || ++stable >= 2) return true;
+		} else {
+			stable = 0;
 		}
-		if (adc >= 8) {
+		if (adc >= (bms_z3s ? 7 : 8)) {
 			break;
 		}
 		delay_for_interval(100, NSEC_PER_MSEC);
@@ -336,24 +328,42 @@ hv_wait_9v(void)
 	return false;
 }
 
-/* back to 5 V: AFC 0x08, or PD's first PDO (always 5 V) */
-static void
+/* Return to 5 V. For z3s an accepted command must also settle at the
+ * requested voltage before any subsequent current increase. */
+static bool
 hv_back_to_5v(const char *why)
 {
 	uint8_t a[12] = { 0 }, b = hv_pd ? 1 : 0x08;
 
-	charger_write_limits(500, 0);
-	(void)muic_opcode(hv_pd ? OP_SRCCAP_REQUEST : OP_AFC, &b, 1, a, hv_pd ? 2 : 11, 1500);
-	m2m_klog('W', "DEV", "bms: hv: back to 5 V (%s): answer %#x %#x, VBUS ADC %d", why, a[0], a[1], vbus_adc());
+	bool limited = charger_write_limits(500, bms_z3s ? 500 : 0);
+	bool ack = muic_opcode(hv_pd ? OP_SRCCAP_REQUEST : OP_AFC, &b, 1, a, hv_pd ? 2 : 11, 1500) && !a[1];
+	int adc = vbus_adc();
+	if (bms_z3s && ack && limited) {
+		for (unsigned i = 0; i < 10; ++i) {
+			int previous = adc;
+			delay_for_interval(100, NSEC_PER_MSEC);
+			adc = vbus_adc();
+			if (previous == 2 && adc == 2) {
+				m2m_klog('I', "DEV", "bms: hv: confirmed 5 V (%s)", why);
+				return true;
+			}
+		}
+	}
+	m2m_klog('W', "DEV", "bms: hv: 5 V request (%s): answer %#x %#x, VBUS ADC %d", why, a[0], a[1], adc);
+	return !bms_z3s;
 }
 
 /* a try at 9 V: true when VBUS is there */
 static bool
-hv_try(unsigned charger_type)
+hv_try(unsigned charger_type, bool *requested)
 {
 	uint8_t pd1 = 0, a[33] = { 0 }, n;
 
-	hv_pd = redwood_bbi2c_read_reg(&bus, MUIC_ADDR, MUIC_PD_STATUS1, &pd1, 1) && (pd1 & PD_PSRDY);
+	pd5_ma = pd9_ma = 0;
+	if (!redwood_bbi2c_read_reg(&bus, MUIC_ADDR, MUIC_PD_STATUS1, &pd1, 1)) {
+		return false; /* An unreadable PD controller is not permission to signal AFC. */
+	}
+	hv_pd = (pd1 & PD_PSRDY) != 0;
 	if (hv_pd) {
 		unsigned count, now, best = 0, best_ma = 0;
 
@@ -363,28 +373,39 @@ hv_try(unsigned charger_type)
 		}
 		now = (a[1] >> 3) & 7U;
 		count = a[1] & 7U;
+		if (bms_z3s && (now != 1 || now > count)) {
+			return false;
+		}
 		for (unsigned i = 0; i < count && 5 + i * 4 < sizeof(a); i++) {
 			uint32_t pdo = a[2 + i * 4] | (a[3 + i * 4] << 8) | (a[4 + i * 4] << 16) | ((uint32_t)a[5 + i * 4] << 24);
 			unsigned mv = ((pdo >> 10) & 0x3ffU) * 50, ma = (pdo & 0x3ffU) * 10;
 
 			m2m_klog('I', "DEV", "bms: hv: PDO %u: %#x: %s %u mV %u mA%s", i + 1, pdo, (pdo >> 30) ? "not fixed," : "fixed",
 			    mv, ma, i + 1 == now ? " (in use)" : "");
-			if (i + 1 == now && (pdo >> 30) == 0 && mv == 5000) {
-				pd5_ma = ma;
+			if (i + 1 == now) {
+				pd5_ma = rw_fixed_pdo_ma(pdo, 5000);
 			}
-			if ((pdo >> 30) == 0 && mv == 9000 && ma >= 1500) {
+			if (rw_fixed_pdo_ma(pdo, 9000) >= 1500 && ma > best_ma) {
 				best = i + 1;
 				best_ma = ma;
 			}
 		}
+		if (bms_z3s && pd5_ma < 500) {
+			return false;
+		}
 		if (best == 0) {
 			m2m_klog('I', "DEV", "bms: hv: this PD charger offers no fixed 9 V of 1.5 A or more: staying at 5 V");
-			hv_tries = 99;
+			hv_state = HV_FAILED; /* Valid contract, no compatible 9 V offer. */
 			return false;
 		}
 		pd9_ma = best_ma;
-		charger_write_limits(500, 0);
+		if (!charger_write_limits(500, bms_z3s ? 500 : 0) || redwood_usb_gadget_host()) {
+			return false;
+		}
+		/* Do not carry a previous 5 V contract across a voltage transition. */
+		pd5_ma = 0;
 		n = (uint8_t)best;
+		*requested = true;
 		if (!muic_opcode(OP_SRCCAP_REQUEST, &n, 1, a, 2, 1500) || a[1] != 0) {
 			m2m_klog('W', "DEV", "bms: hv: PDO %u (9 V %u mA) request: answer %#x %#x", best, best_ma, a[0], a[1]);
 			return false;
@@ -395,8 +416,11 @@ hv_try(unsigned charger_type)
 	if (charger_type != 3) {
 		return false;
 	}
-	charger_write_limits(500, 0);
+	if (!charger_write_limits(500, bms_z3s ? 500 : 0) || redwood_usb_gadget_host()) {
+		return false;
+	}
 	n = 0x46;               /* 9 V, 1.65 A */
+	*requested = true;
 	if (!muic_opcode(OP_AFC, &n, 1, a, 11, 3000)) {
 		m2m_klog('W', "DEV", "bms: hv: AFC: no answer from the USB-C firmware in 3 s");
 		return false;
@@ -409,14 +433,14 @@ hv_try(unsigned charger_type)
 static int16_t boot_c2 = -1, boot_c9 = -1;
 
 /* in_ma 0: the bootloader's values; cc_ma 0 with in_ma: 1500 */
-static void
+static bool
 charger_write_limits(unsigned in_ma, unsigned cc_ma)
 {
 	uint8_t c2 = 0, c9 = 0, want2, want9, r2 = 0, r9 = 0;
 	static unsigned last_in = ~0U, last_cc = ~0U;
 
 	if (!ilim || !chg_byte(CHG_CNFG_02, &c2) || !chg_byte(CHG_CNFG_09, &c9)) {
-		return;
+		return false;
 	}
 	if (boot_c2 < 0) {
 		boot_c2 = c2;
@@ -433,7 +457,7 @@ charger_write_limits(unsigned in_ma, unsigned cc_ma)
 		want2 = (uint8_t)boot_c2;
 	}
 	if (want9 == c9 && want2 == c2) {
-		return;
+		return true;
 	}
 	if (!redwood_bbi2c_write_reg(&bus, CHG_ADDR, CHG_CNFG_09, want9) ||
 	    !redwood_bbi2c_write_reg(&bus, CHG_ADDR, CHG_CNFG_02, want2) ||
@@ -444,7 +468,7 @@ charger_write_limits(unsigned in_ma, unsigned cc_ma)
 		hv_on = 0;
 		redwood_bbi2c_write_reg(&bus, CHG_ADDR, CHG_CNFG_09, (uint8_t)boot_c9);
 		redwood_bbi2c_write_reg(&bus, CHG_ADDR, CHG_CNFG_02, (uint8_t)boot_c2);
-		return;
+		return false;
 	}
 	if (in_ma != last_in || cc_ma != last_cc) {
 		m2m_klog('I', "DEV", "bms: charger limits: input %u mA, charge %u mA (CNFG_09 %#x, CNFG_02 %#x)%s",
@@ -452,23 +476,32 @@ charger_write_limits(unsigned in_ma, unsigned cc_ma)
 		last_in = in_ma;
 		last_cc = cc_ma;
 	}
+	return true;
 }
 
 static void
-charger_limits(bool external, int32_t temp_hundredths)
+charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable)
 {
-	uint8_t bc = 0;
 	unsigned type, in_ma = 0, cc_ma = 0;
+	bool host = redwood_usb_gadget_host();
 	bool warm_ok = temp_hundredths >= 1000 && temp_hundredths <= 4200;
+	bool fast_ok = warm_ok && (!bms_z3s || (fast_guard == RW_FAST_OK && chargeable));
 
 	if (!ilim) {
 		return;
 	}
-	if (!redwood_bbi2c_read_reg(&bus, MUIC_ADDR, MUIC_BC_STATUS, &bc, 1)) {
-		bc = 0;                 /* unknown: treated as no charger */
+	bool detected = bc >= 0 && (bc & 0x80U);
+	/* If the charger stops reporting valid input during a transition,
+	 * never presume unplug until BC also reports VBUS absent. */
+	bool uncertain = bms_z3s && ((wired && !detected) ||
+	    (!wired && (detected || bc < 0) && (hv_state == HV_ACTIVE || hv_state == HV_FAULT)));
+	if (uncertain) {
+		if (hv_state == HV_ACTIVE) hv_back_to_5v("charger detection unavailable");
+		hv_state = HV_FAULT;
+		pd5_ma = pd9_ma = 0;
 	}
-	type = bc & 3U;
-	if (!external || !(bc & 0x80U)) {
+	type = detected ? bc & 3U : 0;
+	if (!uncertain && (!wired || !detected)) {
 		/* unplugged: the charger is back at 5 V by itself; a new plug-in may try again */
 		if (hv_state != HV_IDLE) {
 			m2m_klog('I', "DEV", "bms: hv: cable out");
@@ -477,6 +510,7 @@ charger_limits(bool external, int32_t temp_hundredths)
 		hv_tries = 0;
 		pd9_ma = 0;
 		pd5_ma = 0;
+		hv_pd = false;
 		plugged_polls = 0;
 		charger_write_limits(0, 0);
 		return;
@@ -484,19 +518,20 @@ charger_limits(bool external, int32_t temp_hundredths)
 	if (hv_on && hv_state == HV_ACTIVE) {
 		int adc = vbus_adc();
 
-		if (adc >= 8) {
-			hv_back_to_5v("VBUS over 10.5 V");
+		if (adc >= 8 || (bms_z3s && adc != 2 && adc != 6)) {
+			hv_back_to_5v("VBUS outside verified range");
 			hv_state = HV_FAULT;
-		} else if (!warm_ok) {
-			hv_back_to_5v("battery temperature outside 10..42 C");
-			hv_state = HV_COOLING;
+		} else if (bms_z3s && host) {
+			hv_state = hv_back_to_5v("computer on the USB link") ? HV_FAILED : HV_FAULT;
+		} else if (!fast_ok) {
+			hv_state = hv_back_to_5v("charging or temperature guard") ? HV_COOLING : HV_FAULT;
 		} else if (adc >= 0 && adc <= 3) {
 			m2m_klog('W', "DEV", "bms: hv: VBUS fell back to 5 V (ADC %d): the charger ended it", adc);
 			hv_state = HV_FAILED;
 		}
 	}
 	/* Resume after the battery has moved back inside the fast-charge range. */
-	if (hv_state == HV_COOLING && temp_hundredths >= 1200 && temp_hundredths < 4000) {
+	if (hv_state == HV_COOLING && fast_ok && temp_hundredths >= 1200 && temp_hundredths < 4000) {
 		hv_state = HV_IDLE;
 		hv_tries = 0;
 		m2m_klog('I', "DEV", "bms: hv: battery back in range, checking the charger again");
@@ -509,34 +544,40 @@ charger_limits(bool external, int32_t temp_hundredths)
 	 * as type 3) it broke the link and the Mac cut the port, charge and data both (2026-11-20). So only after the cable
 	 * has been in for 3 polls (a computer configures the link within that) with no host on the link.
 	 */
-	if (hv_on && hv_state == HV_IDLE && redwood_usb_gadget_host()) {
+	if (hv_on && hv_state == HV_IDLE && host) {
 		hv_state = HV_FAILED;
 		m2m_klog('I', "DEV", "bms: hv: a computer on the USB link: 5 V only on this plug-in");
 	}
-	if (hv_on && hv_state == HV_IDLE && plugged_polls >= 3 && warm_ok && (type == 3 || type == 0 || type == 2)) {
-		if (hv_try(type)) {
+	if (hv_on && hv_state == HV_IDLE && fast_ok && rw_fast_wall(wired, host, type, plugged_polls, fast_guard)) {
+		bool requested = false;
+		if (bms_z3s && vbus_adc() != 2) {
+			hv_state = HV_FAULT;
+		} else if (hv_try(type, &requested)) {
 			hv_state = HV_ACTIVE;
 			m2m_klog('I', "DEV", "bms: hv: 9 V by %s, VBUS ADC %d", hv_pd ? "USB PD" : "AFC", vbus_adc());
-		} else if (++hv_tries >= 2) {
-			hv_state = HV_FAILED;
-			m2m_klog('I', "DEV", "bms: hv: no 9 V on this plug-in (%u tries): 5 V charging", hv_tries);
+		} else if (bms_z3s && requested) {
+			hv_back_to_5v("9 V request not confirmed");
+			hv_state = HV_FAULT;
+		} else if (hv_state == HV_IDLE && ++hv_tries >= 2) {
+			hv_state = bms_z3s && type == 3 ? HV_FAULT : HV_FAILED;
+			m2m_klog('I', "DEV", "bms: hv: no 9 V on this plug-in: staying on 5 V");
 		}
 	}
-	if (warm_ok) {
+	if (warm_ok && (!bms_z3s || (fast_ok && hv_state != HV_FAULT))) {
 		if (hv_state == HV_ACTIVE) {
 			/* Respect the selected PD profile as well as Samsung's 9 V input limit. */
-			in_ma = hv_pd && pd9_ma < 1650 ? pd9_ma : 1650;
+			in_ma = rw_fast_input_ma(hv_pd, pd9_ma);
 			cc_ma = temp_hundredths >= 1500 && temp_hundredths <= 4000 ? 2500 : 1500;
 		} else {
 			/* a Mac/PC port: no more than it offers (a Mac cuts the port, charge and data both, when overdrawn:
 			 * 1.7-2.0 A at 4.6 V seen, 2026-11-20); a wall charger: Samsung's 1650 mA */
 			in_ma = type == 3 ? 1650 : (type == 1 || type == 2) ? usb_ma : 0;
 			/* a Mac's port is detected as a wall charger (type 3, 2026-11-20): a configured USB link says computer */
-			if (in_ma > usb_ma && redwood_usb_gadget_host()) {
+			if (in_ma > usb_ma && host) {
 				in_ma = usb_ma;
 			}
 			/* a 5 V USB PD contract (a USB-C laptop: 5 V 3 A) says what may be taken: up to Samsung's 3000 mA */
-			if (pd5_ma >= 1500) {
+			if (pd5_ma >= 1500 && (!bms_z3s || (fast_ok && !host))) {
 				in_ma = pd5_ma > 3000 ? 3000 : pd5_ma;
 				cc_ma = temp_hundredths >= 1500 && temp_hundredths <= 4000 ? 2500 : 1500;
 			}
@@ -600,7 +641,33 @@ charger_limits(bool external, int32_t temp_hundredths)
 			}
 		}
 	}
-	charger_write_limits(in_ma, cc_ma);
+	/* Thermal rules may lower the boot limits, never lift them during
+	 * a fault or while a connector or battery temperature is unavailable. */
+	bool waiting = hv_on && hv_state == HV_IDLE && !host && (type == 0 || type == 2 || type == 3);
+	if (bms_z3s && (!fast_ok || waiting || hv_state == HV_FAULT)) {
+		if (boot_c2 < 0 && !charger_write_limits(0, 0)) return;
+		unsigned boot_in = ((boot_c9 & 0x7fU) + 1) * 25;
+		unsigned boot_cc = (boot_c2 & 0x3fU) * 50;
+		if (waiting || hv_state == HV_FAULT) {
+			if (boot_in > 500) boot_in = 500;
+			if (boot_cc > 500) boot_cc = 500;
+		}
+		if (!boot_cc) {
+			in_ma = cc_ma = 0;
+		} else {
+			if (!in_ma || in_ma > boot_in) in_ma = boot_in;
+			if (!cc_ma || cc_ma > boot_cc) cc_ma = boot_cc;
+		}
+	}
+	/* A low-current 5 V contract also overrides the cable type. Do not
+	 * let a previous capability override a computer port limit. */
+	if (bms_z3s && hv_state != HV_ACTIVE && pd5_ma >= 25 && in_ma > pd5_ma) {
+		in_ma = pd5_ma;
+	}
+	if (!charger_write_limits(in_ma, cc_ma) && bms_z3s && hv_state == HV_ACTIVE) {
+		hv_back_to_5v("current limits not confirmed");
+		hv_state = HV_FAULT;
+	}
 }
 
 static bool
@@ -609,7 +676,9 @@ poll_once(bool say)
 	struct redwood_battery_state b;
 	uint16_t status, repcap, repsoc, temp, vcell, cur, avg, cycles, fullcap, designcap, vbyp, iin;
 	uint8_t int_ok, d00, d01;
-	bool external;
+	bool wired, wireless, external;
+	bool was_fast = hv_state == HV_ACTIVE;
+	int bc = -1;
 	int32_t temp_hundredths;
 
 	if (!fg_word(FG_REPSOC, &repsoc) || !fg_word(FG_VCELL, &vcell) || !fg_word(FG_CURRENT, &cur) ||
@@ -645,8 +714,9 @@ poll_once(bool say)
 	}
 
 	/* a cable or a pad: its OK bit and its input valid, as Samsung's driver reads it (max77705_get_vbus_state) */
-	external = ((int_ok & CHG_INT_OK_CHGIN) && CHG_CHGIN_DTLS(d00) == 3) ||
-	    ((int_ok & CHG_INT_OK_WCIN) && CHG_WCIN_DTLS(d00) == 3);
+	wired = (int_ok & CHG_INT_OK_CHGIN) && CHG_CHGIN_DTLS(d00) == 3;
+	wireless = (int_ok & CHG_INT_OK_WCIN) && CHG_WCIN_DTLS(d00) == 3;
+	external = wired || wireless;
 
 	/* the gauge's temperature is only real with a thermistor on it (Samsung reads one on the AP's ADC) */
 	temp_hundredths = (int32_t)(int16_t)temp * 100 / 256;
@@ -664,13 +734,18 @@ poll_once(bool say)
 	usb_c10_sysctl = usb_deci == INT32_MIN ? -999 : usb_deci;
 
 	{
-		uint8_t bc;
+		uint8_t sample;
 
-		if (redwood_bbi2c_read_reg(&bus, MUIC_ADDR, MUIC_BC_STATUS, &bc, 1)) {
+		if (redwood_bbi2c_read_reg(&bus, MUIC_ADDR, MUIC_BC_STATUS, &sample, 1)) {
+			bc = sample;
 			redwood_usb_gadget_vbus((bc & 0x80U) != 0);
 		}
 	}
-	charger_limits(external, temp_hundredths);
+	if (bms_z3s) {
+		fast_guard = rw_fast_guard_next(fast_guard, batt_deci, chg_deci, usb_deci);
+	}
+	charger_limits(wired, temp_hundredths, bc,
+	    !(status & (1U << 3)) && charge_status(wired, d01) == PS_STATUS_CHARGING);
 
 	bzero(&b, sizeof(b));
 	b.size = sizeof(b);
@@ -688,10 +763,28 @@ poll_once(bool say)
 	b.full_uah = (int32_t)fullcap * FG_RESISTOR / 2 * 1000;
 	b.design_uah = (int32_t)design_mah * 1000;
 	b.cycles = 0;                           /* Samsung's driver zeroes the gauge's count: the real one is kept in its EFS */
-	b.usb_type = 0;                         /* unknown: the type is the MUIC's (0x25) to say */
+	b.usb_type = 0;
 	if (external) {
 		b.usb_voltage_uv = (int32_t)((uint64_t)vbyp * 427246 / 1000);
 		b.usb_current_ua = (int32_t)iin * 125;
+	}
+	if (bms_z3s) {
+		bool host = redwood_usb_gadget_host();
+		int mv = b.usb_voltage_uv / 1000, ma = b.usb_current_ua / 1000;
+		int mode = rw_charge_status(wired, wireless, b.status == PS_STATUS_CHARGING,
+		    b.status == PS_STATUS_FULL, host, fast_guard, hv_state == HV_FAULT || !ilim,
+		    was_fast && hv_state == HV_ACTIVE && hv_on, hv_pd, mv, ma);
+		if (wired && bc >= 0 && (bc & 0x80)) {
+			/* Linux USB types as interpreted by RedwoodBattery::family_code. */
+			b.usb_type = mode == RW_CHARGE_PD9 ? 6 : host ? ((bc & 3) == 2 ? 3 : 1) :
+			    (bc & 3) == 3 ? 2 : (bc & 3) == 2 ? 3 : (bc & 3) == 1 ? 1 : 0;
+		}
+		charge_input_mw = wired && mv > 0 && ma >= 0 ? (int)((int64_t)mv * ma / 1000) : -1;
+		if (charge_mode != mode) {
+			m2m_klog('I', "DEV", "bms: z3s charge mode %d, input %d mV %d mA, temperature %d/%d/%d deci-C",
+			    mode, mv, ma, batt_c10_sysctl, chg_c10_sysctl, usb_c10_sysctl);
+		}
+		charge_mode = mode;
 	}
 	redwood_battery_report(&b);
 	{
@@ -758,6 +851,7 @@ bms_thread(__unused void *parameter, __unused wait_result_t result)
 		usb_ma = 1500;
 	}
 	PE_parse_boot_argn("bms_hv", &hv_on, sizeof(hv_on));
+	PE_parse_boot_argn("bms_z3s", &bms_z3s, sizeof(bms_z3s));
 	if (secs < 1 || secs > 600) {
 		secs = 5;
 	}
@@ -794,6 +888,16 @@ bms_thread(__unused void *parameter, __unused wait_result_t result)
 			}
 			if (ok) {
 				failures = 0;
+			} else if (bms_z3s) {
+				/* Never leave a fast indication or trust a stale temperature
+				 * after the normal gauge read and the bus recovery both fail. */
+				fast_guard = RW_FAST_SENSOR;
+				charge_input_mw = -1;
+				charge_mode = RW_CHARGE_NO_SENSOR;
+				if (hv_state == HV_ACTIVE) {
+					hv_back_to_5v("battery reading unavailable");
+					hv_state = HV_FAULT;
+				}
 			}
 		}
 		delay_for_interval(secs, NSEC_PER_SEC);
