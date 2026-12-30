@@ -24,6 +24,7 @@ fixture = r'''
 #define __unused __attribute__((unused))
 #endif
 #include "redwood_interactive.h"
+#include "MiniIOMobileFramebufferTiming.h"
 using thread_call_param_t = void *;
 constexpr unsigned NSEC_PER_SEC=1000000000, NSEC_PER_MSEC=1000000, NSEC_PER_USEC=1000, kMicrosecondScale=1000;
 constexpr unsigned DECON_FRAME_COUNT=0, DECON_TRIG_CONTROL=1, DECON_TRIG_MASK=4;
@@ -77,7 +78,7 @@ struct IOMobileFramebuffer: IOService {
     void *fDsim=this,*fOffCall=nullptr,*fCheckCall=this,*fBLCall=this;
     bool fDisplayOff=false,fFramesMasked=false,fOffPending=false,fCheckOn=false;
     bool fCheckRetried=false,fPowerUncertain=false;
-    uint64_t fCheckAt=0,fFadeStart=0,fFadeLen=0,fAlphaStart=0,fAlphaLen=0,fBLSentAt=0,fLatchTime=0;
+    uint64_t fCheckAt=0,fFadeStart=0,fFadeLen=0,fAlphaStart=0,fAlphaLen=0,fBLSentAt=0,fFrameStartTime=0;
     uint32_t fStandby=0,fCheckFrames=0,fBLCurrent=0,fBLTarget=0;
     int response=0x98,reads=0,n=0,failAt=-1,packets[64]={};
     void alphaFadeIn() { fAlphaLen=0; }
@@ -148,6 +149,9 @@ int main() {
     f.displayPower(true);
     assert(mask==63 && !scroff_idle_ms && redwood_screen_on && f.regs[1]==0x80);
     assert(f.packets[4]==0x29 && !f.fStandby && !client.fSlowRefresh && client.fVSyncTime-now<17000000);
+    f.fFrameStartTime=now; client.fVSyncTime=0;
+    client.armVSync();
+    assert(client.fVSyncTime == now + 300*NSEC_PER_USEC);
     f.check(0x9c);
     assert(f.n==6 && !f.fCheckAt);
 
@@ -191,5 +195,6 @@ with tempfile.TemporaryDirectory() as work:
     if Path(cxx[0]).stem == "zig":
         cxx += ["cc", "-x", "c++"]
     subprocess.run([*cxx, "-std=c++17", "-Wall", "-Wextra", "-Werror",
-                    "-iquote", str(root / "xnu/files/bsd/sys"), str(src), "-o", str(exe)], check=True)
+                    "-iquote", str(root / "xnu/files/bsd/sys"),
+                    "-iquote", str(root / "xnu/files/iokit/Kernel"), str(src), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

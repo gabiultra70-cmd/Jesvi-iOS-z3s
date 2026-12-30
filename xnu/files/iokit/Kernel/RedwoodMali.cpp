@@ -769,7 +769,8 @@ RedwoodMaliUserClient::submit(struct drm_panfrost_submit * request, size_t size)
 				if (b->surface->poolSlot < 0 || gMaliPoolPush) {
 					redwood_mali_to_memory(b->kernel, b->size);
 				} else {
-					gMaliPoolSkipped++;      /* (write-combined everywhere: nothing of it is in a cache) */
+					/* Separate GPU clients may submit at the same time. */
+					__atomic_fetch_add(&gMaliPoolSkipped, 1, __ATOMIC_RELAXED);
 				}
 			}
 		}

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Compile the kernel's actual cap policy on the host and exercise its combinations."""
 from pathlib import Path
+import os
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -9,7 +11,7 @@ root = Path(__file__).resolve().parents[2]
 source = (root / 'xnu/files/bsd/dev/redwood_exynos_acpm.c').read_text()
 
 def function(name):
-    match = re.search(r'static (?:uint32_t|int)\n' + name + r'\([^)]*\)\n\{', source)
+    match = re.search(r'static (?:uint32_t|int|void)\n' + name + r'\([^)]*\)\n\{', source)
     assert match, name
     end = source.index('\n}', match.end()) + 2
     return source[match.start():end]
@@ -17,6 +19,10 @@ def function(name):
 start = source.index('enum { D_MIF')
 end = source.index('\nstatic const char *const zones', start)
 tables = source[start:end]
+start = source.index('#define GOV_RUNGS')
+tables += source[start:source.index('\n};', start) + 3]
+start = source.index('static uint32_t dyncap =')
+tables += '\n' + source[start:source.index('/* the ceiling for zone temperature', start)]
 program = '''
 #include <stdint.h>
 #include <stddef.h>
@@ -35,7 +41,8 @@ static int efficiency, redwood_screen_on = 1, redwood_lowpower;
 static unsigned prof_sleep = 1, prof_lpm = 1;
 enum { PROF_NORMAL, PROF_LPM, PROF_OFF };
 ''' + tables + '\n' + '\n'.join(function(n) for n in (
-    'efficiency_cap', 'efficiency_active', 'power_profile', 'profile_cap', 'governor_set_rate')) + r'''
+    'efficiency_cap', 'efficiency_active', 'power_profile', 'lower_cap',
+    'dyn_curve', 'dyn_apply', 'profile_cap', 'governor_set_rate')) + r'''
 int main(void) {
     uint32_t sent = 2730000;
     request_result = 1;
@@ -112,12 +119,44 @@ int main(void) {
     assert(profile_cap(3, 156000, PROF_NORMAL) == 156000);
     gov_battery_stage = 0;
     assert(profile_cap(1, 2504000, PROF_NORMAL) == 2504000);
+    gpu_policy_cap = 0;
+    m5_max_khz = 1586000;
+    gpu_max_khz = 572000;
+    assert(lower_cap(0, 0) == 0 && lower_cap(0, 1) == 1 && lower_cap(1, 0) == 1);
+    /* A cool sample may never overwrite a stricter fixed cap. */
+    dyn_apply(&dyn_m5, 35, 2, &m5_thermal_cap);
+    dyn_apply(&dyn_gpu, 35, 3, &gpu_thermal_cap);
+    assert(m5_thermal_cap == 2208000 && gpu_thermal_cap == 702000);
+    assert(profile_cap(2, 0, PROF_NORMAL) == m5_max_khz);
+    assert(profile_cap(3, 0, PROF_NORMAL) == gpu_max_khz);
+    gov_warm = 1;
+    assert(profile_cap(2, 0, PROF_NORMAL) == 1274000);
+    gov_warm = 0;
+    dyn_apply(&dyn_m5, 92, 2, &m5_thermal_cap);
+    dyn_apply(&dyn_gpu, 92, 3, &gpu_thermal_cap);
+    assert(profile_cap(2, 0, PROF_NORMAL) == 1274000);
+    assert(profile_cap(3, 0, PROF_NORMAL) == 455000);
+    assert(profile_cap(3, 0, PROF_OFF) == domains[3].safe);
+    assert(profile_cap(3, 156000, PROF_NORMAL) == 156000);
+    /* No reading and a one-degree dip near the hot mark must not undo the cut. */
+    dyn_apply(&dyn_gpu, -1, 3, &gpu_thermal_cap);
+    dyn_apply(&dyn_gpu, dyn_gpu.t_hi - 1, 3, &gpu_thermal_cap);
+    assert(gpu_thermal_cap == 455000);
+    dyncap = 0;
+    assert(profile_cap(2, 0, PROF_NORMAL) == 1586000);
+    assert(profile_cap(3, 0, PROF_NORMAL) == 572000);
+    dyncap = 1;
+    m5_max_khz = gpu_max_khz = 0;
+    assert(profile_cap(3, 0, PROF_NORMAL) == 455000);
+    assert(profile_cap(2, 0, PROF_NORMAL) == 1274000);
+    puts("PASS: fixed, dynamic, warm and screen-off ceilings compose without raising clock limits");
     puts("PASS: efficiency caps, normal restoration, thermal/target limits, LPM and screen-off precedence");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
     cfile = Path(tmp) / 'policy.c'
-    binary = Path(tmp) / 'policy'
+    binary = Path(tmp) / ('policy.exe' if os.name == 'nt' else 'policy')
     cfile.write_text(program)
-    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', str(cfile), '-o', str(binary)], check=True)
+    subprocess.run([shutil.which('cc') or 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                    str(cfile), '-o', str(binary)], check=True)
     subprocess.run([str(binary)], check=True)

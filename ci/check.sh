@@ -18,6 +18,13 @@ cc -std=c99 -Wall -Wextra -Werror tools/release/tests/clock_test.c -o "$test_dir
 "$test_dir/clock"
 cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/bsd/sys tools/tests/gpu_policy.c -o "$test_dir/gpu-policy"
 "$test_dir/gpu-policy"
+cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/iokit/Kernel tools/tests/vsync.c -o "$test_dir/vsync"
+"$test_dir/vsync"
+for period in 2 4; do
+    cc -std=c11 -O2 -UNDEBUG -Wall -Wextra -Werror -iquote userland/src -DRW_EAGL_WRAP_PERIOD="$period" \
+        tools/tests/eagl_surface.c -o "$test_dir/eagl-surface"
+    "$test_dir/eagl-surface"
+done
 cc -std=c11 -Wall -Wextra -Werror -iquote xnu/files/bsd/sys tools/tests/interactive.c -o "$test_dir/interactive"
 "$test_dir/interactive"
 python3 tools/power/test_efficiency.py

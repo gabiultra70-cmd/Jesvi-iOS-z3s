@@ -58,9 +58,7 @@
  * vblur=2 paints such blurs by their masks instead (see vblur_on), glframes=1 writes a line for
  * every frame (see frame_end()).
  */
-#if defined(__aarch64__)
-#include <arm_neon.h>
-#endif
+#include "eagl_surface.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <mach/mach.h>
@@ -1618,48 +1616,6 @@ surface_shared(struct eagl *e, struct image *image)
  * a frame, when the texture is about to be drawn with, the memory is added up, and copied again
  * if the sum has changed.
  */
-/*
- * What a surface's memory adds up to (surface_changed()), at the speed memory is read: sixteen 32-bit lanes, each a
- * polynomial of its words (sum * odd + word), so any one changed word changes the result, and the lanes do not wait
- * for each other. (Was one 64-bit multiply chain, a word at a time: ~1 ms a frame of the window server's drawing
- * thread on a full-screen surface, 2026-12-08.)
- */
-static uint64_t
-surface_sum(const uint8_t *base, size_t size)
-{
-	uint64_t sum = size, word;
-	size_t at = 0;
-#if defined(__aarch64__)
-	const uint32x4_t k = vdupq_n_u32(0x9e3779b1u);
-	uint32x4_t a0 = vdupq_n_u32(1), a1 = vdupq_n_u32(2), a2 = vdupq_n_u32(3), a3 = vdupq_n_u32(4);
-
-	for (; at + 64 <= size; at += 64) {
-		a0 = vmlaq_u32(vld1q_u32((const uint32_t *)(base + at)), a0, k);
-		a1 = vmlaq_u32(vld1q_u32((const uint32_t *)(base + at + 16)), a1, k);
-		a2 = vmlaq_u32(vld1q_u32((const uint32_t *)(base + at + 32)), a2, k);
-		a3 = vmlaq_u32(vld1q_u32((const uint32_t *)(base + at + 48)), a3, k);
-	}
-	{
-		uint32_t lanes[16];
-
-		vst1q_u32(lanes, a0);
-		vst1q_u32(lanes + 4, a1);
-		vst1q_u32(lanes + 8, a2);
-		vst1q_u32(lanes + 12, a3);
-		for (unsigned i = 0; i < 16; i++) {
-			sum = (sum ^ lanes[i]) * 0x9e3779b97f4a7c15ull;
-			sum ^= sum >> 29;
-		}
-	}
-#endif
-	for (; at + 8 <= size; at += 8) {
-		memcpy(&word, base + at, 8);
-		sum = (sum ^ word) * 0x9e3779b97f4a7c15ull;
-		sum ^= sum >> 29;
-	}
-	return sum;
-}
-
 static bool
 surface_changed(struct eagl *e, struct image *image)
 {
@@ -1672,13 +1628,9 @@ surface_changed(struct eagl *e, struct image *image)
 	if (image->looked == e->frames + 1 || base == NULL || IOSurfaceGetPlaneCount(surface) > 0) {
 		return false;
 	}
-	/*
-	 * Memory of somebody's with a surface made around it (a picture: the home screen's icons, ~24 of them at
-	 * 180 x 180) is looked at every fourth frame, each in its own turn of the four: adding them all up every
-	 * frame was ~8% of the window server's drawing thread while an app closed (2026-12-08). A change is seen
-	 * within four frames (33 ms at 120 Hz).
-	 */
-	if (image->wrapped && ((e->frames + (unsigned)(image - e->images)) & 3) != 0) {
+	/* Changes reported via IOSurfaceGetSeed are handled immediately by
+	 * the caller. Only stagger the scan for unreported pixel writes. */
+	if (image->wrapped && !rw_wrapped_due(e->frames, (unsigned)(image - e->images))) {
 		return false;
 	}
 	image->looked = e->frames + 1;
