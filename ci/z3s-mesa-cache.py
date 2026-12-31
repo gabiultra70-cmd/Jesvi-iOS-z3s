@@ -38,9 +38,12 @@ def sha(path):
 
 
 def sources(root):
-    inputs = ['tools/mesa', 'tools/mk-mesa.sh', 'tools/air/mk-host.sh',
-              'ci/z3s-mesa-cache.py', 'ci/check-z3s-air.sh', 'ci/check-z3s-graphics.sh',
+    inputs = ['tools/mesa', 'ci/z3s-mesa-cache.py',
               '.github/workflows/ci.yml', '.github/actions/z3s-mesa/action.yml']
+    if MAC:
+        inputs += ['tools/mk-mesa.sh', 'ci/check-z3s-graphics.sh']
+    else:
+        inputs += ['tools/air/mk-host.sh', 'ci/check-z3s-air.sh']
     paths = subprocess.check_output(['git', 'ls-files', '-z', '--', *inputs], cwd=root).decode().split('\0')
     if not any(paths):
         raise ValueError('Missing tracked Mesa inputs')

@@ -34,6 +34,7 @@ for name in int_surfaces plane_formats plane_frag rgb420_2p; do
         case "$name" in
             int_surfaces) library=intrw ;;
             plane_formats) library=planes ;;
+            rgb420_2p) library=yuv ;;
             *) library=$name ;;
         esac
         xcrun --sdk iphoneos metal -target air64-apple-ios16.5 -std=metal3.0 \
@@ -44,7 +45,7 @@ done
 (
     cd "$clients"
     programs=(charger-bus-test biplanar-neon-test int_surfaces plane_formats plane_frag rgb420_2p)
-    libraries=(intrw.metallib planes.metallib plane_frag.metallib)
+    libraries=(intrw.metallib planes.metallib plane_frag.metallib yuv.metallib)
     for program in "${programs[@]}"; do
         xcrun lipo -verify_arch arm64 "$program"
         info=$(xcrun vtool -show-build "$program")
