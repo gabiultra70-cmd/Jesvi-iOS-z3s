@@ -303,7 +303,13 @@ vbus_adc(void)
 	return redwood_bbi2c_read_reg(&bus, MUIC_ADDR, MUIC_USBC_STATUS1, &st1, 1) ? (int)VBADC(st1) : -1;
 }
 
-static bool charger_write_limits(unsigned in_ma, unsigned cc_ma);
+static bool charger_write_limits(unsigned in_ma, unsigned cc_ma, bool lower_only);
+
+static bool
+charger_transition_limits(void)
+{
+	return charger_write_limits(500, bms_z3s ? 500 : 0, bms_z3s != 0);
+}
 
 /* z3s needs two consecutive 8.5-9.5 V samples within 3 s. */
 static bool
@@ -335,7 +341,7 @@ hv_back_to_5v(const char *why)
 {
 	uint8_t a[12] = { 0 }, b = hv_pd ? 1 : 0x08;
 
-	bool limited = charger_write_limits(500, bms_z3s ? 500 : 0);
+	bool limited = charger_transition_limits();
 	bool ack = muic_opcode(hv_pd ? OP_SRCCAP_REQUEST : OP_AFC, &b, 1, a, hv_pd ? 2 : 11, 1500) && !a[1];
 	int adc = vbus_adc();
 	if (bms_z3s && ack && limited) {
@@ -399,7 +405,7 @@ hv_try(unsigned charger_type, bool *requested)
 			return false;
 		}
 		pd9_ma = best_ma;
-		if (!charger_write_limits(500, bms_z3s ? 500 : 0) || redwood_usb_gadget_host()) {
+		if (!charger_transition_limits() || redwood_usb_gadget_host()) {
 			return false;
 		}
 		/* Do not carry a previous 5 V contract across a voltage transition. */
@@ -416,7 +422,7 @@ hv_try(unsigned charger_type, bool *requested)
 	if (charger_type != 3) {
 		return false;
 	}
-	if (!charger_write_limits(500, bms_z3s ? 500 : 0) || redwood_usb_gadget_host()) {
+	if (!charger_transition_limits() || redwood_usb_gadget_host()) {
 		return false;
 	}
 	n = 0x46;               /* 9 V, 1.65 A */
@@ -432,9 +438,31 @@ hv_try(unsigned charger_type, bool *requested)
 
 static int16_t boot_c2 = -1, boot_c9 = -1;
 
+/* During or after a failed voltage change the bootloader defaults can be
+ * higher than both the last safe settings and the source's advertised limit.
+ * Clamp the encoded fields directly so a zero charge code stays zero.
+ * Leave unrelated configuration bits exactly as read from the charger. */
+static void
+charger_lower_limits(uint8_t c2, uint8_t c9, uint8_t *want2, uint8_t *want9)
+{
+	unsigned input = usb_ma < 500 ? usb_ma : 500;
+	if (pd5_ma && pd5_ma < input) input = pd5_ma;
+	unsigned input_code = input >= 25 ? input / 25 - 1 : 0;
+	unsigned charge_code = 500 / 50;
+
+	if (input_code > (c9 & 0x7fU)) input_code = c9 & 0x7fU;
+	if (input_code > (boot_c9 & 0x7fU)) input_code = boot_c9 & 0x7fU;
+	if (input_code > (*want9 & 0x7fU)) input_code = *want9 & 0x7fU;
+	if (charge_code > (c2 & 0x3fU)) charge_code = c2 & 0x3fU;
+	if (charge_code > (boot_c2 & 0x3fU)) charge_code = boot_c2 & 0x3fU;
+	if (charge_code > (*want2 & 0x3fU)) charge_code = *want2 & 0x3fU;
+	*want9 = (uint8_t)((c9 & 0x80U) | input_code);
+	*want2 = (uint8_t)((c2 & 0xc0U) | charge_code);
+}
+
 /* in_ma 0: the bootloader's values; cc_ma 0 with in_ma: 1500 */
 static bool
-charger_write_limits(unsigned in_ma, unsigned cc_ma)
+charger_write_limits(unsigned in_ma, unsigned cc_ma, bool lower_only)
 {
 	uint8_t c2 = 0, c9 = 0, want2, want9, r2 = 0, r9 = 0;
 	static unsigned last_in = ~0U, last_cc = ~0U;
@@ -456,6 +484,7 @@ charger_write_limits(unsigned in_ma, unsigned cc_ma)
 		want9 = (uint8_t)boot_c9;
 		want2 = (uint8_t)boot_c2;
 	}
+	if (lower_only) charger_lower_limits(c2, c9, &want2, &want9);
 	if (want9 == c9 && want2 == c2) {
 		return true;
 	}
@@ -463,11 +492,22 @@ charger_write_limits(unsigned in_ma, unsigned cc_ma)
 	    !redwood_bbi2c_write_reg(&bus, CHG_ADDR, CHG_CNFG_02, want2) ||
 	    !chg_byte(CHG_CNFG_09, &r9) || !chg_byte(CHG_CNFG_02, &r2) || r9 != want9 || r2 != want2) {
 		m2m_klog('W', "DEV", "bms: charger limits did not take (CNFG_09 %#x -> %#x reads %#x, CNFG_02 %#x -> %#x reads "
-		    "%#x): bms_ilim and bms_hv switched off, bootloader values put back", c9, want9, r9, c2, want2, r2);
+		    "%#x): bms_ilim and bms_hv switched off", c9, want9, r9, c2, want2, r2);
 		ilim = 0;
 		hv_on = 0;
-		redwood_bbi2c_write_reg(&bus, CHG_ADDR, CHG_CNFG_09, (uint8_t)boot_c9);
-		redwood_bbi2c_write_reg(&bus, CHG_ADDR, CHG_CNFG_02, (uint8_t)boot_c2);
+		if (bms_z3s) {
+			charger_lower_limits(c2, c9, &want2, &want9);
+		} else {
+			want9 = (uint8_t)boot_c9;
+			want2 = (uint8_t)boot_c2;
+		}
+		/* Attempt both safety writes even if the first one fails. */
+		bool in_ok = redwood_bbi2c_write_reg(&bus, CHG_ADDR, CHG_CNFG_09, want9);
+		bool cc_ok = redwood_bbi2c_write_reg(&bus, CHG_ADDR, CHG_CNFG_02, want2);
+		if (!in_ok || !cc_ok || !chg_byte(CHG_CNFG_09, &r9) || !chg_byte(CHG_CNFG_02, &r2) ||
+		    r9 != want9 || r2 != want2) {
+			m2m_klog('W', "DEV", "bms: charger fallback could not be verified");
+		}
 		return false;
 	}
 	if (in_ma != last_in || cc_ma != last_cc) {
@@ -492,10 +532,10 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 		return;
 	}
 	bool detected = bc >= 0 && (bc & 0x80U);
-	/* If the charger stops reporting valid input during a transition,
-	 * never presume unplug until BC also reports VBUS absent. */
+	/* A 5 V contract may also be drawing high current. After seeing a
+	 * cable, wait for both detectors to confirm removal before resetting. */
 	bool uncertain = bms_z3s && ((wired && !detected) ||
-	    (!wired && (detected || bc < 0) && (hv_state == HV_ACTIVE || hv_state == HV_FAULT)));
+	    (!wired && (detected || bc < 0) && plugged_polls != 0));
 	if (uncertain) {
 		if (hv_state == HV_ACTIVE) hv_back_to_5v("charger detection unavailable");
 		hv_state = HV_FAULT;
@@ -513,7 +553,7 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 		pd5_ma = 0;
 		hv_pd = false;
 		plugged_polls = 0;
-		charger_write_limits(0, 0);
+		charger_write_limits(0, 0, false);
 		return;
 	}
 	if (hv_on && hv_state == HV_ACTIVE) {
@@ -523,13 +563,13 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 		    (adc == 6 && rw_measured_9v(gauge_mv))))) {
 			hv_back_to_5v("VBUS outside verified range");
 			hv_state = HV_FAULT;
-		} else if (bms_z3s && host) {
+		} else if (bms_z3s && (host || type == 1)) {
 			hv_state = hv_back_to_5v("computer on the USB link") ? HV_FAILED : HV_FAULT;
 		} else if (!fast_ok) {
 			hv_state = hv_back_to_5v("charging or temperature guard") ? HV_COOLING : HV_FAULT;
 		} else if (adc >= 0 && adc <= 3) {
 			m2m_klog('W', "DEV", "bms: hv: VBUS fell back to 5 V (ADC %d): the charger ended it", adc);
-			hv_state = HV_FAILED;
+			hv_state = bms_z3s ? HV_FAULT : HV_FAILED;
 		}
 	}
 	/* Resume after the battery has moved back inside the fast-charge range. */
@@ -649,27 +689,20 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 	/* The gauge is sampled before a voltage change. Retain the transition
 	 * limit for this poll until a fresh VBYP agrees with the MUIC ADC. */
 	if (bms_z3s && started_fast != (hv_state == HV_ACTIVE)) waiting = true;
-	if (bms_z3s && (!fast_ok || waiting || hv_state == HV_FAULT)) {
-		if (boot_c2 < 0 && !charger_write_limits(0, 0)) return;
-		unsigned boot_in = ((boot_c9 & 0x7fU) + 1) * 25;
-		unsigned boot_cc = (boot_c2 & 0x3fU) * 50;
-		if (waiting || hv_state == HV_FAULT) {
-			if (boot_in > 500) boot_in = 500;
-			if (boot_cc > 500) boot_cc = 500;
-		}
-		if (!boot_cc) {
-			in_ma = cc_ma = 0;
-		} else {
-			if (!in_ma || in_ma > boot_in) in_ma = boot_in;
-			if (!cc_ma || cc_ma > boot_cc) cc_ma = boot_cc;
-		}
+	/* A charger without a 9 V offer may still advertise 3 A at 5 V.
+	 * Check both voltage sources on every such poll, including after
+	 * falling back. The previous contract may no longer be valid. */
+	if (bms_z3s && fast_ok && !waiting && hv_state != HV_ACTIVE && hv_state != HV_FAULT &&
+	    (!rw_measured_5v(gauge_mv) || vbus_adc() != 2)) {
+		hv_state = HV_FAULT;
 	}
+	bool lower_only = bms_z3s && (!fast_ok || waiting || hv_state == HV_FAULT || !in_ma);
 	/* A low-current 5 V contract also overrides the cable type. Do not
 	 * let a previous capability override a computer port limit. */
 	if (bms_z3s && hv_state != HV_ACTIVE && pd5_ma >= 25 && in_ma > pd5_ma) {
 		in_ma = pd5_ma;
 	}
-	if (!charger_write_limits(in_ma, cc_ma) && bms_z3s && hv_state == HV_ACTIVE) {
+	if (!charger_write_limits(in_ma, cc_ma, lower_only) && bms_z3s && hv_state == HV_ACTIVE) {
 		hv_back_to_5v("current limits not confirmed");
 		hv_state = HV_FAULT;
 	}
@@ -904,6 +937,9 @@ bms_thread(__unused void *parameter, __unused wait_result_t result)
 				if (hv_state == HV_ACTIVE) {
 					hv_back_to_5v("battery reading unavailable");
 					hv_state = HV_FAULT;
+				} else if (plugged_polls) {
+					/* A 5 V PD session can also be drawing high current. */
+					charger_transition_limits();
 				}
 			}
 		}

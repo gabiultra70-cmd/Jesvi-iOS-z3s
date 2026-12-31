@@ -36,7 +36,7 @@ static bool redwood_bbi2c_xfer(int *, unsigned, uint8_t *, unsigned, void *, uns
 ''' + registers + '\n' + read + charger + r'''
 static unsigned opcode, argument, pd_ma, pd5, requests, resets, adc, samples;
 static bool pd, fail_status, fail_adc, ignored_limit, reject, pps, no_reply, unstable;
-static bool reset_stuck, wrong_profile;
+static bool reset_stuck, wrong_profile, drop_cc_once;
 static unsigned input_ma(void) { return ((regs[CHG_CNFG_09] & 127) + 1) * 25; }
 static unsigned charge_ma(void) { return (regs[CHG_CNFG_02] & 63) * 50; }
 
@@ -48,6 +48,7 @@ static bool redwood_bbi2c_write_reg(int *b, unsigned addr, unsigned reg, uint8_t
         return true;
     }
     assert(addr == CHG_ADDR && (reg == CHG_CNFG_09 || reg == CHG_CNFG_02));
+    if (drop_cc_once && reg == CHG_CNFG_02) { drop_cc_once = false; return false; }
     if (!ignored_limit) regs[reg] = v;
     return true;
 }
@@ -238,8 +239,64 @@ int main(void)
     unplug(); connect();
     charger_limits(true, 2500, 0x83, true, 10500);
     assert(hv_state == HV_FAULT && resets == 1 && input_ma() <= 500);
+    /* A second guarded poll must not put back the 900 mA boot limits. */
+    for (unsigned fault = 0; fault < 4; ++fault) {
+        unplug(); connect();
+        for (unsigned i = 0; i < 5; ++i) {
+            poll(0x83, fault == 0 ? 410 : 250, fault == 1 ? INT32_MIN : 250,
+                 fault == 2 ? 600 : 250, fault != 3);
+            assert(hv_state == HV_COOLING && resets == 1 && requests == 1);
+            assert(input_ma() <= 500 && charge_ma() <= 500);
+        }
+    }
+    unplug(); usb_ma = 100; data_host = true; connect();
+    poll(0x83, 250, 250, 600, true);
+    assert(input_ma() == 100 && charge_ma() <= 500);
+    usb_ma = 1500;
+    for (unsigned fault = 0; fault < 3; ++fault) {
+        unplug(); pps = true; pd5 = 3000; connect();
+        assert(hv_state == HV_FAILED && input_ma() == 3000 && !requests);
+        if (fault == 0) fail_adc = true;
+        if (fault == 1) adc = 6;
+        charger_limits(true, 2500, 0x83, true, fault == 2 ? 9500 : 5000);
+        fail_adc = false; adc = 2;
+        for (unsigned i = 0; i < 4; ++i) {
+            assert(hv_state == HV_FAULT && !requests && input_ma() <= 500 && charge_ma() <= 500);
+            normal();
+        }
+    }
+    unplug(); connect(); adc = 2; normal(); normal();
+    assert(hv_state == HV_FAULT && input_ma() <= 500 && charge_ma() <= 500);
+    for (unsigned missing = 0; missing < 2; ++missing) {
+        unplug(); pps = true; pd5 = 3000; connect();
+        charger_limits(false, 2500, missing ? -1 : 0x83, false, 5000);
+        assert(hv_state == HV_FAULT && input_ma() <= 500 && charge_ma() <= 500);
+        normal();
+        assert(!requests && !pd5_ma && input_ma() <= 500 && charge_ma() <= 500);
+    }
+    unplug(); connect(); poll(0x81, 250, 250, 250, true);
+    assert(resets == 1 && input_ma() <= 500 && charge_ma() <= 500);
+    /* A limit of zero is a register code here, not a request for the default.
+     * Exhaust all current fields and ensure that unrelated bits survive. */
+    unplug();
+    for (unsigned in = 0; in < 128; ++in) for (unsigned cc = 0; cc < 64; ++cc) {
+        uint8_t c2 = (uint8_t)(0xc0 | cc), c9 = (uint8_t)(0x80 | in);
+        uint8_t want2 = 63, want9 = 127;
+        charger_lower_limits(c2, c9, &want2, &want9);
+        assert((want2 & 0x3f) == (cc < 10 ? cc : 10) && (want2 & 0xc0) == 0xc0);
+        assert((want9 & 0x7f) == (in < 19 ? in : 19) && (want9 & 0x80) == 0x80);
+        want2 = 2; want9 = 3;
+        charger_lower_limits(c2, c9, &want2, &want9);
+        assert((want2 & 0x3f) == (cc < 2 ? cc : 2) && (want9 & 0x7f) == (in < 3 ? in : 3));
+    }
+    /* A partially accepted increase must roll back both fields. */
+    unplug(); normal(); normal(); normal(); drop_cc_once = true; normal();
+    assert(!drop_cc_once && !ilim && !hv_on && hv_state == HV_FAULT && resets == 1);
+    assert(input_ma() <= 500 && charge_ma() <= 500);
+    ilim = hv_on = 1; /* Simulate a fresh driver instance for the separate readback test. */
     unplug(); ignored_limit = true; connect();
     assert(!ilim && !hv_on && !requests);
+    puts("PASS: persistent faults, 5 V voltage disagreement, partial writes and 8192 limit pairs");
     puts("PASS: MAX77705 negotiation and fallback on a memory-only bus (PD, AFC, hosts, faults, thermal limits)");
 }
 '''
