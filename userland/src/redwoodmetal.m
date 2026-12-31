@@ -1800,6 +1800,7 @@ rw_blend_result(unsigned enabled_mask, unsigned write_masks)
  * than a guess at what an init of this kind ought to be called. */
 @interface _MTLObjectWithLabel : NSObject
 - (instancetype)init;
+- (NSString *)label;
 @end
 
 @interface _MTLResource : _MTLObjectWithLabel
@@ -1807,9 +1808,11 @@ rw_blend_result(unsigned enabled_mask, unsigned write_masks)
 
 @interface _MTLCommandQueue : _MTLObjectWithLabel
 - (instancetype)initWithDevice:(id)device descriptor:(id)descriptor;
+- (NSUInteger)maxCommandBufferCount;
 @end
 
 @interface _MTLCommandBuffer : _MTLObjectWithLabel
+- (id)userDictionary;
 - (instancetype)initWithQueue:(id)queue
 	   retainedReferences:(BOOL)retained
 	 synchronousDebugMode:(BOOL)synchronous;
@@ -1823,10 +1826,12 @@ rw_blend_result(unsigned enabled_mask, unsigned write_masks)
 @end
 
 @interface _MTLComputePipelineState : NSObject
+- (NSString *)label;
 - (instancetype)initWithDevice:(id)device pipelineStateDescriptor:(id)descriptor;
 @end
 
 @interface _MTLRenderPipelineState : NSObject
+- (NSString *)label;
 - (instancetype)initWithDevice:(id)device pipelineStateDescriptor:(id)descriptor;
 @end
 
@@ -2136,6 +2141,10 @@ struct gem_close { uint32_t handle, pad; };
 	 * are spread over a pipeline's life they are hazard flushes instead */
 	uint64_t _draws, _first_ns, _draw_ns;
 }
+- (instancetype)initWithRedwoodDevice:(RedwoodMetalDevice *)device
+			       render:(struct rwa_render *)render
+				 info:(const struct rwa_render_info *)info
+			   descriptor:(id)descriptor;
 - (struct rwa_render *)render;
 /* Not part of any Metal protocol: whether this pipeline's fragment shader stores to
  * [[depth]], which only whoever read the shader knows. A pass without a depth attachment
@@ -2887,6 +2896,9 @@ rw_note_view(const struct rwa_texture_shape *from, NSUInteger format, NSUInteger
 - (void)redwoodMirrorUserBytes:(const void *)bytes length:(NSUInteger)length rowBytes:(NSUInteger)row
 		   deallocator:(void (^)(void *, NSUInteger))deallocator;
 @property (readonly) struct rwa_texture *mesaTexture;
+- (instancetype)initWithRedwoodDevice:(RedwoodMetalDevice *)device
+			      texture:(struct rwa_texture *)texture
+				shape:(const struct rwa_texture_shape *)shape;
 /* counted in rw_perf's allocations, made at `t` (its free is counted with its lifetime) */
 - (void)redwoodCountedAt:(uint64_t)t;
 /* laid over `buffer`'s memory from `offset`, `bytesPerRow` a row (rwa_texture_from_buffer) */
@@ -2920,6 +2932,9 @@ rw_note_view(const struct rwa_texture_shape *from, NSUInteger format, NSUInteger
 	struct rwa_sampler *_sampler;
 }
 @property (readonly) struct rwa_sampler *mesaSampler;
+- (instancetype)initWithRedwoodDevice:(RedwoodMetalDevice *)device
+			      sampler:(struct rwa_sampler *)sampler
+			   descriptor:(id)descriptor;
 @end
 
 @interface RedwoodMetalDepthStencilState : _MTLDepthStencilState {
@@ -2966,6 +2981,7 @@ rw_note_view(const struct rwa_texture_shape *from, NSUInteger format, NSUInteger
 	void (^_userDeallocator)(void *, NSUInteger);
 }
 @property (readonly) struct rwa_buffer *mesaBuffer;
+- (void *)contents;
 /* serve the caller's own memory: -contents is `bytes`, copied to the GPU's buffer whenever a
  * command uses it and back after a kernel ran (the kernel cannot map a process's pages yet) */
 - (void)redwoodMirrorUserBytes:(void *)bytes deallocator:(void (^)(void *, NSUInteger))deallocator;
@@ -3190,7 +3206,7 @@ rw_note_view(const struct rwa_texture_shape *from, NSUInteger format, NSUInteger
 		return [self fail:error with:@"the fragment function has no bitcode"];
 	}
 
-	struct rwa_render_shape shape = { .sample_count = (unsigned)[descriptor sampleCount] };
+	struct rwa_render_shape shape = { .sample_count = (unsigned)[descriptor rasterSampleCount] };
 
 	/*
 	 * THE COLOUR ATTACHMENTS, each one's format AND ITS BLEND STATE.
@@ -4694,8 +4710,9 @@ rw_note_view(const struct rwa_texture_shape *from, NSUInteger format, NSUInteger
 {
 	RedwoodMetalBuffer *buffer = [self newBufferWithLength:length options:options];
 
-	if (buffer != nil && bytes != NULL && [buffer contents] != NULL) {
-		memcpy([buffer contents], bytes, length);
+	void *destination = bytes != NULL ? [buffer contents] : NULL;
+	if (destination != NULL) {
+		memcpy(destination, bytes, length);
 	}
 	return buffer;
 }
@@ -4948,7 +4965,7 @@ rw_note_view(const struct rwa_texture_shape *from, NSUInteger format, NSUInteger
  * what is written through either is what the other reads. chronod's widgets ask for one, and a nil here
  * left part of a widget undrawn (PLANS/10-mali2metal.md, run 29).
  */
-- (id)newTextureWithDescriptor:(id)descriptor offset:(NSUInteger)offset
+- (id)newTextureWithDescriptor:(MTLTextureDescriptor *)descriptor offset:(NSUInteger)offset
 		   bytesPerRow:(NSUInteger)bytesPerRow
 {
 	char why[256] = "the buffer's memory is the kernel's own, not the compiler library's";
@@ -6102,12 +6119,11 @@ redwood_clear_semaphore_debt(id commandBuffer)
 	/* Said at birth and once: this number is how many command buffers may exist at a
 	 * time before -commandBuffer blocks, and until this driver returned the slot it was
 	 * also how many this process could ever make. */
-	m2m_log('I', "DEV", "this queue takes %lu command buffers at a time "
-	         "(maxCommandBufferCount), and each one waits on the queue's semaphore in "
-	         "-[_MTLCommandBuffer initWithQueue:...]; this driver gives the slot back at "
-	         "-commit%s\n", (unsigned long)[self maxCommandBufferCount],
-	         redwood_queue_semaphore(self) != nil ? "" :
-	         ", EXCEPT that the semaphore was not found and it cannot");
+	if ([self respondsToSelector:@selector(maxCommandBufferCount)]) {
+		m2m_log('I', "DEV", "queue maxCommandBufferCount %lu, completion semaphore %s",
+		         (unsigned long)[self maxCommandBufferCount],
+		         redwood_queue_semaphore(self) != nil ? "present" : "missing");
+	}
 	return self;
 }
 
@@ -6341,7 +6357,7 @@ enum {
  * until MPS appears, then never again.
  */
 static void
-rw_mps_facts(id commandBuffer, id device)
+rw_mps_facts(RedwoodMetalCommandBuffer *commandBuffer, id device)
 {
 	static unsigned seen;
 	static BOOL said;
@@ -6363,11 +6379,16 @@ rw_mps_facts(id commandBuffer, id device)
 			    (unsigned long)(family - 1000));
 		}
 	}
-	m2m_log(supports(device) ? 'I' : 'E', "DEV", "MPS: MPSSupportsMTLDevice %s; families claimed:%s; name \"%s\"; "
-	    "command buffer conforms to MTLCommandBuffer %s; userDictionary %s", supports(device) ? "YES" : "NO",
+	BOOL supported = supports(device);
+	const char *dictionary = "unavailable";
+	if ([commandBuffer respondsToSelector:@selector(userDictionary)]) {
+		dictionary = [commandBuffer userDictionary] != nil ? "present" : "nil";
+	}
+	m2m_log(supported ? 'I' : 'E', "DEV", "MPS: MPSSupportsMTLDevice %s; families claimed:%s; name \"%s\"; "
+	    "command buffer conforms to MTLCommandBuffer %s; userDictionary %s", supported ? "YES" : "NO",
 	    used ? families : " none", [[device name] UTF8String],
 	    [commandBuffer conformsToProtocol:@protocol(MTLCommandBuffer)] ? "YES" : "NO",
-	    [commandBuffer userDictionary] != nil ? "present" : "nil");
+	    dictionary);
 }
 
 @implementation RedwoodMetalCommandBuffer {
