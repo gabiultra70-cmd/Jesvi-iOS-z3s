@@ -46,8 +46,8 @@
 set -e
 VERSION=25.0.7
 SHA256=592272df3cf01e85e7db300c449df5061092574d099da275d19e97ef0510f8a6
-ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 if [ "${1:-}" = --macos-test ]; then
+	ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 	# Cross-compile arm64 Panfrost, OSMesa and AIR on either Mac architecture.
 	# Keep host outputs separate from every phone build directory.
 	[ "$(uname -s)" = Darwin ] || exit 1
@@ -58,6 +58,7 @@ if [ "${1:-}" = --macos-test ]; then
 	subsystem=macos
 	binprefix=
 else
+	ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 	source "$ROOT/xnu/xnu-env.sh"
 	B=$ROOT/xnu-deps/build/mesa
 	SDK=$THEOS/sdks/iPhoneOS16.5.sdk
@@ -72,7 +73,11 @@ cd "$B"
 # The sources are the archive's with tools/mesa/*.patch on top. When the patches change, a tree that was
 # patched with the earlier ones is of no use (and builds without a word into a library that does not match
 # the rest): the sources are taken from the archive again and everything is built anew, about a minute.
-PATCHES=$(cat "$ROOT"/tools/mesa/*.patch | sha256sum | cut -d' ' -f1)
+if [ "${1:-}" = --macos-test ]; then
+	PATCHES=$(cat "$ROOT"/tools/mesa/*.patch | shasum -a 256 | cut -d' ' -f1)
+else
+	PATCHES=$(cat "$ROOT"/tools/mesa/*.patch | sha256sum | cut -d' ' -f1)
+fi
 if [ ! -d mesa-$VERSION ] || [ "$(cat mesa-$VERSION/.redwood-patches 2>/dev/null)" != "$PATCHES" ]; then
 	[ -f mesa-$VERSION.tar.xz ] || curl -sL --fail -o mesa-$VERSION.tar.xz https://archive.mesa3d.org/mesa-$VERSION.tar.xz
 	python3 - "mesa-$VERSION.tar.xz" "$SHA256" <<'PY'
@@ -86,7 +91,14 @@ if h.hexdigest() != sys.argv[2]:
 PY
 	rm -rf mesa-$VERSION build-*
 	tar xJf mesa-$VERSION.tar.xz
-	for p in "$ROOT"/tools/mesa/*.patch; do patch -s --no-backup-if-mismatch -d mesa-$VERSION -p1 < "$p"; done
+	for p in "$ROOT"/tools/mesa/*.patch; do
+		if [ "${1:-}" = --macos-test ]; then
+			# Keep Git in the extracted source tree even inside a worktree.
+			GIT_CEILING_DIRECTORIES="$B" git -C "mesa-$VERSION" apply --whitespace=nowarn "$p"
+		else
+			patch -s --no-backup-if-mismatch -d mesa-$VERSION -p1 < "$p"
+		fi
+	done
 	echo "$PATCHES" > mesa-$VERSION/.redwood-patches
 fi
 # ours, kept in the repository: always the current ones

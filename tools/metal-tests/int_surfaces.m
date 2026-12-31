@@ -19,8 +19,7 @@ int main(int argc, char **argv) {
   };
   for (unsigned c = 0; c < sizeof cs / sizeof *cs; c++) {
     IOSurfaceRef s = IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth:@(cs[c].w),(id)kIOSurfaceHeight:@(cs[c].h),
-      (id)kIOSurfaceBytesPerElement:@(cs[c].bpe),(id)kIOSurfaceBytesPerRow:@(cs[c].row),(id)kIOSurfacePixelFormat:@(cs[c].four),
-      (id)kIOSurfaceIsGlobal:@YES});
+      (id)kIOSurfaceBytesPerElement:@(cs[c].bpe),(id)kIOSurfaceBytesPerRow:@(cs[c].row),(id)kIOSurfacePixelFormat:@(cs[c].four)});
     if (!s) { printf("case %u: no surface\n", c); continue; }
     size_t row = IOSurfaceGetBytesPerRow(s);
     IOSurfaceLock(s, 0, NULL); uint8_t *b = IOSurfaceGetBaseAddress(s);

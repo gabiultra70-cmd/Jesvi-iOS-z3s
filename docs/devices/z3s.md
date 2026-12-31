@@ -182,6 +182,8 @@ bash ci/check-z3s-graphics.sh   # macOS with Xcode and Metal tools
 The image doctor checks for a Mac and private image inputs. The other checks can
 run independently. The ARM64 pixel test, charger bus model and synthetic partition
 tests do not establish device performance, electrical behavior or successful boot.
+The component artifact holds six ARM64 diagnostic programs and three Metal shader
+libraries. It contains no system or boot image. The charger test only uses memory.
 The branch CI artifact ending in `_preflight.zip` checks the layout with writes
 disabled. It cannot install iOS or restore Android. Never wipe data for a preflight.
 

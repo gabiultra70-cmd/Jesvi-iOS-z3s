@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the actual MAX77705 negotiation code on a memory-only I2C bus."""
+import argparse
 import os
 from pathlib import Path
 import re
@@ -242,10 +243,17 @@ int main(void)
     puts("PASS: MAX77705 negotiation and fallback on a memory-only bus (PD, AFC, hosts, faults, thermal limits)");
 }
 '''
+args = argparse.ArgumentParser(description=__doc__)
+args.add_argument('--ios-test', type=Path, help='Also build the memory-only test for ARM64 with the iPhone SDK')
+options = args.parse_args()
 with tempfile.TemporaryDirectory() as work:
     cfile = Path(work) / 'charging.c'
     exe = Path(work) / ('charging.exe' if os.name == 'nt' else 'charging')
     cfile.write_text(program, encoding='utf-8')
-    subprocess.run([shutil.which('cc') or 'cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
-                    '-iquote', str(root / 'xnu/files/bsd/sys'), str(cfile), '-o', str(exe)], check=True)
+    common = ['-std=c11', '-Wall', '-Wextra', '-Werror', '-UNDEBUG',
+              '-iquote', str(root / 'xnu/files/bsd/sys'), str(cfile)]
+    subprocess.run([shutil.which('cc') or 'cc', *common, '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+    if options.ios_test:
+        subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64-apple-ios16.5',
+                        '-O1', *common, '-o', str(options.ios_test)], check=True)

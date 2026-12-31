@@ -20,7 +20,7 @@ int main(int argc, char **argv) {
     int W = 126, H = 126, row = rows[r], crow = rows[r], csize = crow * 63;
     NSDictionary *p0 = @{(id)kIOSurfacePlaneWidth:@(W),(id)kIOSurfacePlaneHeight:@(H),(id)kIOSurfacePlaneBytesPerElement:@1,(id)kIOSurfacePlaneBytesPerRow:@(row),(id)kIOSurfacePlaneOffset:@0,(id)kIOSurfacePlaneSize:@(row*H)};
     NSDictionary *p1 = @{(id)kIOSurfacePlaneWidth:@(W/2),(id)kIOSurfacePlaneHeight:@(H/2),(id)kIOSurfacePlaneBytesPerElement:@2,(id)kIOSurfacePlaneBytesPerRow:@(crow),(id)kIOSurfacePlaneOffset:@(row*H),(id)kIOSurfacePlaneSize:@(csize)};
-    IOSurfaceRef s = row == 0 ? NULL : IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth:@(W),(id)kIOSurfaceHeight:@(H),(id)kIOSurfacePixelFormat:@((uint32_t)'420f'),(id)kIOSurfaceAllocSize:@(row*H+csize),(id)kIOSurfacePlaneInfo:@[p0,p1],(id)kIOSurfaceIsGlobal:@YES});
+    IOSurfaceRef s = row == 0 ? NULL : IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth:@(W),(id)kIOSurfaceHeight:@(H),(id)kIOSurfacePixelFormat:@((uint32_t)'420f'),(id)kIOSurfaceAllocSize:@(row*H+csize),(id)kIOSurfacePlaneInfo:@[p0,p1]});
     if (row == 0) {   /* made by CoreVideo, as Photos' thumbnails are: the kernel knows its planes */
       CVPixelBufferRef pb = NULL;
       CVPixelBufferCreate(NULL, W, H, '420f', (__bridge CFDictionaryRef)@{(id)kCVPixelBufferIOSurfacePropertiesKey:@{}}, &pb);

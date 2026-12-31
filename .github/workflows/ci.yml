@@ -143,13 +143,25 @@ jobs:
             echo "::warning::Image doctor blocked on private inputs. The host checks do not build a ROM."
             cat out/z3s/doctor.txt >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Cross-compile the ARM64 graphics stack and iOS test clients
+      - name: Prepare the Mesa parser generator
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
         run: |
-          brew install coreutils gpatch bison flex
-          export PATH="$(brew --prefix coreutils)/libexec/gnubin:$(brew --prefix gpatch)/libexec/gnubin:$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+          brew install bison
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          /usr/bin/flex --version
+      - name: Cross-compile the ARM64 graphics stack and iOS test clients
+        run: |
+          bison --version
           bash ci/check-z3s-graphics.sh
+      - name: Save ARM64 iOS 16.5 component tests without firmware
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: z3s-ios16-component-tests-${{ github.sha }}
+          path: out/z3s/components/
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
