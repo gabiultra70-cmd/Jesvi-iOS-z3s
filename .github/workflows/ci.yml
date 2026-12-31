@@ -17,7 +17,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Record Linux image prerequisites for the z3s branch
-        if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+        # Route this fork's main and PRs targeting it to the same S20 Ultra
+        # checks as the work branch. Keep upstream's other profiles intact.
+        if: &z3s_profile >-
+          startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-') ||
+          (github.repository == 'gabiultra70-cmd/Jesvi-iOS-z3s' &&
+           (github.ref == 'refs/heads/main' || github.base_ref == 'main'))
         run: |
           mkdir -p out/z3s
           status=0
@@ -48,10 +53,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Build restore ZIPs for every measured target
-        if: ${{ !startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-') }}
+        if: &other_profile >-
+          ${{ !(startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-') ||
+            (github.repository == 'gabiultra70-cmd/Jesvi-iOS-z3s' &&
+             (github.ref == 'refs/heads/main' || github.base_ref == 'main'))) }}
         run: ./build.sh release --set OUTPUTS=restore --set WRITES=false --set OUT=dist/ci
       - name: Build only the read-only z3s Restore preflight
-        if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+        if: *z3s_profile
         run: |
           ./build.sh release --set TARGETS=z3s --set OUTPUTS=restore --set WRITES=false \
             --set VERSION=2.0.0-ios16-check --set OUT=dist/ci
@@ -65,7 +73,7 @@ jobs:
           if-no-files-found: error
   kernel:
     # This job builds the x1slte kernel. S20 Ultra branches use the checks below.
-    if: ${{ !startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-') }}
+    if: *other_profile
     needs: checks
     runs-on: macos-15
     timeout-minutes: 60
@@ -116,7 +124,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   z3s-graphics:
-    if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+    if: *z3s_profile
     # A hosted pool can time out before allocating a runner. On a manual
     # retry try a different pool. The iOS deployment target stays at 16.5.
     runs-on: ${{ github.run_attempt == 1 && 'macos-26-intel' || github.run_attempt == 2 && 'macos-15-intel' || github.run_attempt == 3 && 'macos-26' || 'macos-15' }}
@@ -170,6 +178,10 @@ jobs:
           Z3S_MESA_KEY: ${{ steps.mesa.outputs.key }}
         run: |
           bash ci/check-z3s-graphics.sh
+      - name: Run the native Apple framework and data-policy checks
+        run: make check
+      - name: Verify the existing z3s voice, SMS and Settings components
+        run: bash ci/check-z3s-phone.sh
       - name: Save ARM64 iOS 16.5 component tests without firmware
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -184,7 +196,7 @@ jobs:
           path: out/z3s/doctor.*
           retention-days: 7
   z3s-arm64:
-    if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+    if: *z3s_profile
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     steps:
@@ -215,7 +227,7 @@ jobs:
       - name: Verify the charger fallback under sanitizers and native ARM64
         run: python3 tools/power/test_charger.py --linux-checks
   z3s-air:
-    if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+    if: *z3s_profile
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

@@ -8,7 +8,7 @@ if [ "$(uname -s)" = Darwin ]; then
     python3 tools/passcode/test_restore_files.py
     python3 tools/passcode/test_native_adapter.py
 else
-    echo 'Apple framework tests run in the required macOS kernel job.'
+    echo 'Apple framework tests run on the macOS runner.'
 fi
 test_dir=$(mktemp -d)
 trap 'rm -rf "$test_dir"' EXIT
