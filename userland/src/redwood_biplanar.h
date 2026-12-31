@@ -4,6 +4,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 /* One 4:2:0 surface (plane 0 Y, plane 1 interleaved Cb Cr at half size each way) into RGBA8
  * pixels r = Cr, g = Y, b = Cb, a = 255, the chroma filtered as an Apple GPU does it: chroma
@@ -47,6 +50,21 @@ rw_vertical_pair(const uint8_t *near_row, const uint8_t *far_row, size_t x)
     return 3u * rw_chroma_pair(near_row + 2 * x) + rw_chroma_pair(far_row + 2 * x);
 }
 
+/* ARM64 Clang rounds the luma product first, then uses a fused multiply-add
+ * for each chroma contribution. Match vfmaq even when a compiler chooses
+ * another contraction order for the last few pixels of a row. */
+static inline float
+rw_add_chroma(float base, float coefficient, float channel)
+{
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    return vfmas_lane_f32(base, coefficient, vdup_n_f32(channel), 0);
+#elif defined(__aarch64__)
+    return __builtin_fmaf(coefficient, channel, base);
+#else
+    return base + coefficient * channel;
+#endif
+}
+
 static inline void
 rw_store_pixel(uint8_t *dst, uint8_t y, uint32_t pair, const float *matrix)
 {
@@ -58,15 +76,15 @@ rw_store_pixel(uint8_t *dst, uint8_t y, uint32_t pair, const float *matrix)
         const float yy = matrix[0] * y;
         const float cb = (pair & 0xffffu) * (1.0f / 16);
         const float cr = (pair >> 16) * (1.0f / 16);
-        dst[0] = rw_u8(yy + matrix[1] * cr + matrix[2]);
-        dst[1] = rw_u8(yy + matrix[3] * cb + matrix[4] * cr + matrix[5]);
-        dst[2] = rw_u8(yy + matrix[6] * cb + matrix[7]);
+        const float green = rw_add_chroma(yy, matrix[3], cb);
+        dst[0] = rw_u8(rw_add_chroma(yy, matrix[1], cr) + matrix[2]);
+        dst[1] = rw_u8(rw_add_chroma(green, matrix[4], cr) + matrix[5]);
+        dst[2] = rw_u8(rw_add_chroma(yy, matrix[6], cb) + matrix[7]);
     }
     dst[3] = 255;
 }
 
 #if defined(__aarch64__) && defined(__ARM_NEON) && !defined(RW_BIPLANAR_SCALAR)
-#include <arm_neon.h>
 
 /* Eight interleaved CbCr samples cover sixteen luma pixels. Keep the two
  * channels separate and delay rounding until after both 3:1 filters. */

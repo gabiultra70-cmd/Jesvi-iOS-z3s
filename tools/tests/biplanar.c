@@ -24,9 +24,22 @@ reference(uint8_t dst[4], unsigned x, unsigned y, uint8_t luma,
     } else {
         const float *m = rw_ycbcr_to_rgb[matrix - 1];
         float yy = m[0] * luma, cb = c[0] / 16.f, cr = c[1] / 16.f;
+#if defined(__aarch64__)
+        /* Independent oracle. These products of a binary32 coefficient and a
+         * 12-bit fixed-point sample fit in binary64. Round to single once per
+         * addition, regardless of the optimizer's FP contraction policy. */
+        float r = (float)((double)yy + (double)m[1] * cr);
+        float g = (float)((double)yy + (double)m[3] * cb);
+        g = (float)((double)g + (double)m[4] * cr);
+        float b = (float)((double)yy + (double)m[6] * cb);
+        dst[0] = rw_u8(r + m[2]);
+        dst[1] = rw_u8(g + m[5]);
+        dst[2] = rw_u8(b + m[7]);
+#else
         dst[0] = rw_u8(yy + m[1] * cr + m[2]);
         dst[1] = rw_u8(yy + m[3] * cb + m[4] * cr + m[5]);
         dst[2] = rw_u8(yy + m[6] * cb + m[7]);
+#endif
     }
     dst[3] = 255;
 }
@@ -71,6 +84,20 @@ check_rows(unsigned w, unsigned h, unsigned pad)
 int main(void)
 {
     uint8_t y[48 * 24], uv[48 * 12], rgba[48 * 24 * 4 + 1], expected[4];
+#if defined(__aarch64__)
+    /* A real boundary case found with the no-padding fixtures. The blue
+     * channel is 222.499969 with one rounding, 222.5 with two. Check both
+     * the first vector block and the scalar tail against Clang's ARM64 bytes. */
+    const uint8_t golden[4] = {255, 216, 222, 255};
+    memset(y, 247, 34);
+    for (unsigned j = 0; j < 17; ++j) {
+        uv[2 * j] = 106;
+        uv[2 * j + 1] = (j == 4 || j == 12) ? 236 : 237;
+    }
+    assert(rw_biplanar_to_rgba(rgba, 34, 1, y, 34, uv, 34, 17, 1, 3));
+    assert(!memcmp(rgba + 4 * 7, golden, 4));
+    assert(!memcmp(rgba + 4 * 23, golden, 4));
+#endif
     for (size_t i = 0; i < sizeof(y); ++i) y[i] = (uint8_t)(i * 13 + 19);
     for (size_t i = 0; i < sizeof(uv); ++i) uv[i] = (uint8_t)(i * 67 + i * i + 193);
     assert(rw_rgba_size(SIZE_MAX, 2) == 0);

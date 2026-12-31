@@ -190,6 +190,9 @@ jobs:
           clang --target=aarch64-linux-gnu -static -std=c11 -O1 -Wall -Wextra -Werror \
             -iquote userland/src tools/tests/biplanar.c -o "$RUNNER_TEMP/biplanar-clang"
           qemu-aarch64 "$RUNNER_TEMP/biplanar-clang"
+          aarch64-linux-gnu-gcc -static -std=c11 -O2 -ffp-contract=off -Wall -Wextra -Werror \
+            -iquote userland/src tools/tests/biplanar.c -o "$RUNNER_TEMP/biplanar-no-contract"
+          qemu-aarch64 "$RUNNER_TEMP/biplanar-no-contract"
           clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
             -iquote userland/src tools/tests/biplanar.c -o "$RUNNER_TEMP/biplanar-sanitized"
           "$RUNNER_TEMP/biplanar-sanitized"
