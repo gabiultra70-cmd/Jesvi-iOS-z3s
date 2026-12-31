@@ -165,6 +165,10 @@ This driver does not implement PPS or Samsung's 25 W or 45 W direct charging.
 Fast charging drops out below 15 °C or at 40 °C on the battery, at 60 °C on the
 charger or port, and when temperature data is missing. There is a 2 °C margin
 before rearming. A failed voltage transition blocks retries until disconnection.
+If the port stays hot or a sensor stays unavailable, subsequent polls can only
+lower the current limits. This also applies if the voltage readings disagree
+during a 5 V session. Both cable detectors must agree on removal before the
+driver clears a fault. A failed limit write disables further increases.
 The Settings label requires an active negotiation and a later sample showing
 8.5–9.5 V with current flowing. An old kernel without the new readings displays
 **Unavailable**. A fast label alone cannot establish how fast the battery fills.
@@ -175,6 +179,8 @@ Use the following host checks before interpreting results on a phone.
 make doctor DEVICE=z3s
 make check
 bash ci/check-recovery.sh
+python3 ci/test_z3s_mesa_cache.py
+python3 tools/power/test_charger.py --linux-checks  # GCC and Clang, native Linux ARM64 or QEMU
 bash ci/check-z3s-air.sh        # Linux with LLVM, Meson and Mesa build dependencies
 bash ci/check-z3s-graphics.sh   # macOS with Xcode and Metal tools
 ```
@@ -182,8 +188,23 @@ bash ci/check-z3s-graphics.sh   # macOS with Xcode and Metal tools
 The image doctor checks for a Mac and private image inputs. The other checks can
 run independently. The ARM64 pixel test, charger bus model and synthetic partition
 tests do not establish device performance, electrical behavior or successful boot.
-The component artifact holds six ARM64 diagnostic programs and three Metal shader
-libraries. It contains no system or boot image. The charger test only uses memory.
+The component artifact holds six ARM64 diagnostic programs and four Metal shader
+libraries, including `yuv.metallib` for `rgb420_2p`. It contains no system or boot
+image. The charger test only uses memory. The hash list covers all ten files.
+
+On branch pushes the native ARM64, Mesa software renderer and Mac jobs start
+independently. The Linux and Mac jobs can reuse five host Mesa outputs each.
+The cache key includes the source files, workflow, compiler, host image and
+platform. The Mac key also includes Xcode and its SDK. Missing or damaged files
+trigger a rebuild. None of the test results are cached. Every run repeats the
+pixel comparisons, shader readbacks, charging tests and iOS client compilation.
+Check the `z3s-air` and `z3s-graphics` logs for the five verified outputs.
+
+On `gabiultra70-cmd/Jesvi-iOS-z3s`, pushes to `main` and pull requests into it
+run the same component checks. The Mac job also runs the existing native
+framework and z3s telephony checks. The separate S20 LTE kernel job does
+not apply to this phone. A green CI run does not mean a ROM was built.
+
 The branch CI artifact ending in `_preflight.zip` checks the layout with writes
 disabled. It cannot install iOS or restore Android. Never wipe data for a preflight.
 
