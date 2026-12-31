@@ -47,7 +47,7 @@ done
     programs=(charger-bus-test biplanar-neon-test int_surfaces plane_formats plane_frag rgb420_2p)
     libraries=(intrw.metallib planes.metallib plane_frag.metallib yuv.metallib)
     for program in "${programs[@]}"; do
-        xcrun lipo -verify_arch arm64 "$program"
+        xcrun lipo "$program" -verify_arch arm64
         info=$(xcrun vtool -show-build "$program")
         printf '%s\n' "$info"
         grep -Eq 'platform +IOS *$' <<<"$info"
@@ -80,7 +80,7 @@ elif ! bash tools/mk-mesa.sh --macos-test; then
 fi
 drivers="$work/build-softpipe-panfrost/src/gallium"
 for binary in "$drivers/targets/osmesa/libOSMesa.8.dylib" "$drivers/drivers/panfrost/"{air_run,libredwoodair.dylib}; do
-    xcrun lipo -verify_arch arm64 "$binary"
+    xcrun lipo "$binary" -verify_arch arm64
 done
 python3 userland/mkeagl.py userland/src/eagl_slots.txt "$output/gl.xml" \
     "$output/exported-gl.txt" userland/src/eagl.c > "$output/eagl_gen.h"
