@@ -68,15 +68,24 @@ for name in redwoodmetal.m redwooddrawable.m gl_osmesa.c mali_test.c; do
     echo "Compiling $name for macOS arm64"
     xcrun --sdk macosx clang "${flags[@]}" -c "userland/src/$name" -o "$output/$name.o"
 done
-echo "Building Mesa, Panfrost and the AIR compiler"
-bash tools/mk-mesa.sh --macos-test || {
+echo "Checking Mesa, Panfrost and the AIR compiler"
+if [ "${Z3S_MESA_READY:-}" = true ]; then
+    python3 ci/z3s-mesa-cache.py check "$Z3S_MESA_KEY"
+elif ! bash tools/mk-mesa.sh --macos-test; then
     for log in "$work"/meson-setup.log "$work"/build-*/meson-logs/meson-log.txt "$work"/ninja.log; do
         if [ -f "$log" ]; then tail -100 "$log"; fi
     done
     exit 1
-}
+fi
+drivers="$work/build-softpipe-panfrost/src/gallium"
+for binary in "$drivers/targets/osmesa/libOSMesa.8.dylib" "$drivers/drivers/panfrost/"{air_run,libredwoodair.dylib}; do
+    xcrun lipo -verify_arch arm64 "$binary"
+done
 python3 userland/mkeagl.py userland/src/eagl_slots.txt "$output/gl.xml" \
     "$output/exported-gl.txt" userland/src/eagl.c > "$output/eagl_gen.h"
 xcrun --sdk macosx clang "${flags[@]}" -I"$output" -c userland/src/eagl.c -o "$output/eagl.o"
 file "$output"/*.o
+if [ -n "${Z3S_MESA_KEY:-}" ] && [ "${Z3S_MESA_READY:-}" != true ]; then
+    python3 ci/z3s-mesa-cache.py store "$Z3S_MESA_KEY"
+fi
 echo "PASS arm64 host graphics build and iOS Metal test compilation"

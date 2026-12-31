@@ -117,9 +117,9 @@ jobs:
           retention-days: 7
   z3s-graphics:
     if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
-    needs: checks
-    # Run the NEON comparison natively as well as under Linux emulation.
-    runs-on: macos-15
+    # A hosted pool can time out before allocating a runner. On a manual
+    # retry try a different pool. The iOS deployment target stays at 16.5.
+    runs-on: ${{ github.run_attempt == 1 && 'macos-26-intel' || github.run_attempt == 2 && 'macos-15-intel' || github.run_attempt == 3 && 'macos-26' || 'macos-15' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -129,6 +129,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
+            echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
+          fi
           mkdir -p out/z3s
           python3 tools/release/manage.py doctor --device z3s
           status=0
@@ -144,7 +147,16 @@ jobs:
             echo "::warning::Image doctor blocked on private inputs. The host checks do not build a ROM."
             cat out/z3s/doctor.txt >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Confirm the Metal compiler is installed
+        run: |
+          if ! xcrun --sdk iphoneos metal --version; then
+            xcodebuild -downloadComponent metalToolchain
+            xcrun --sdk iphoneos metal --version
+          fi
+      - uses: ./.github/actions/z3s-mesa
+        id: mesa
       - name: Prepare the Mesa parser generator
+        if: steps.mesa.outputs.ready != 'true'
         env:
           HOMEBREW_NO_AUTO_UPDATE: 1
           HOMEBREW_NO_INSTALL_CLEANUP: 1
@@ -153,8 +165,10 @@ jobs:
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           /usr/bin/flex --version
       - name: Cross-compile the ARM64 graphics stack and iOS test clients
+        env:
+          Z3S_MESA_READY: ${{ steps.mesa.outputs.ready }}
+          Z3S_MESA_KEY: ${{ steps.mesa.outputs.key }}
         run: |
-          bison --version
           bash ci/check-z3s-graphics.sh
       - name: Save ARM64 iOS 16.5 component tests without firmware
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -169,35 +183,68 @@ jobs:
           name: z3s-image-prerequisites
           path: out/z3s/doctor.*
           retention-days: 7
-  z3s-air:
+  z3s-arm64:
     if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Run EAGL and Metal pixel checks under ARM64 emulation
+      - name: Run EAGL and Metal pixel checks on native Linux ARM64
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bison flex libdrm-dev llvm meson ninja-build python3-venv gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          test "$(uname -m)" = aarch64
+          gcc --version
+          clang --version
           for name in eagl_surface biplanar; do
-            aarch64-linux-gnu-gcc -static -std=c11 -O2 -Wall -Wextra -Werror -iquote userland/src \
+            gcc -std=c11 -O2 -Wall -Wextra -Werror -iquote userland/src \
                 -DRW_EAGL_WRAP_PERIOD=2 "tools/tests/$name.c" -o "$RUNNER_TEMP/$name"
-            qemu-aarch64 "$RUNNER_TEMP/$name"
+            "$RUNNER_TEMP/$name"
           done
           # Match the Clang optimization level in the Metal runtime and
           # compare NEON against the independent reference under ARM64.
-          clang --target=aarch64-linux-gnu -static -std=c11 -O1 -Wall -Wextra -Werror \
+          clang -std=c11 -O1 -Wall -Wextra -Werror \
             -iquote userland/src tools/tests/biplanar.c -o "$RUNNER_TEMP/biplanar-clang"
-          qemu-aarch64 "$RUNNER_TEMP/biplanar-clang"
-          aarch64-linux-gnu-gcc -static -std=c11 -O2 -ffp-contract=off -Wall -Wextra -Werror \
+          "$RUNNER_TEMP/biplanar-clang"
+          gcc -std=c11 -O2 -ffp-contract=off -Wall -Wextra -Werror \
             -iquote userland/src tools/tests/biplanar.c -o "$RUNNER_TEMP/biplanar-no-contract"
-          qemu-aarch64 "$RUNNER_TEMP/biplanar-no-contract"
+          "$RUNNER_TEMP/biplanar-no-contract"
           clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
             -iquote userland/src tools/tests/biplanar.c -o "$RUNNER_TEMP/biplanar-sanitized"
           "$RUNNER_TEMP/biplanar-sanitized"
-      - name: Verify the charger fallback under sanitizers and ARM64 emulation
+      - name: Verify the charger fallback under sanitizers and native ARM64
         run: python3 tools/power/test_charger.py --linux-checks
+  z3s-air:
+    if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test cache invalidation before reuse
+        run: python3 ci/test_z3s_mesa_cache.py
+      - uses: ./.github/actions/z3s-mesa
+        id: mesa
+      - name: Prepare the AIR tools
+        env:
+          Z3S_MESA_READY: ${{ steps.mesa.outputs.ready }}
+        run: |
+          packages=()
+          if [ -x /usr/lib/llvm-18/bin/llvm-as ]; then
+            echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          elif ! command -v llvm-as >/dev/null; then
+            packages+=(llvm)
+          fi
+          if [ "$Z3S_MESA_READY" != true ]; then
+            packages+=(bison flex libdrm-dev meson ninja-build python3-venv)
+          fi
+          if (( ${#packages[@]} )); then
+            sudo apt-get -o Acquire::Retries=2 update -qq
+            sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends "${packages[@]}"
+          fi
       - name: Exercise Metal shader translation on Mesa softpipe
+        env:
+          Z3S_MESA_READY: ${{ steps.mesa.outputs.ready }}
+          Z3S_MESA_KEY: ${{ steps.mesa.outputs.key }}
         run: bash ci/check-z3s-air.sh

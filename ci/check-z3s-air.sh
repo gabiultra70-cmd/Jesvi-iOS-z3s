@@ -3,12 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=build/mesa-host
-bash tools/air/mk-host.sh || {
+if [ "${Z3S_MESA_READY:-}" = true ]; then
+    python3 ci/z3s-mesa-cache.py check "$Z3S_MESA_KEY"
+elif ! bash tools/air/mk-host.sh; then
     for log in "$work"/meson-setup.log "$work"/ninja.log; do
         if [ -f "$log" ]; then tail -100 "$log"; fi
     done
     exit 1
-}
+fi
 llvm-as tools/air/nestedret.ll -o "$work/nestedret.bc"
 bash tools/air/argbufruncheck.sh
 "$work"/build/src/gallium/drivers/freedreno/air_run --zero --buffer 0@0=0000003f \
@@ -25,3 +27,6 @@ for i, target in enumerate(expected, 1):
         raise SystemExit(f'nestedret float {i} expected {target}, got {values.get(i)}')
 print('PASS AIR nested arrays, sincos and constant tables on softpipe', values)
 PY
+if [ -n "${Z3S_MESA_KEY:-}" ] && [ "${Z3S_MESA_READY:-}" != true ]; then
+    python3 ci/z3s-mesa-cache.py store "$Z3S_MESA_KEY"
+fi

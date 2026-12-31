@@ -2,6 +2,7 @@
 """Exercise the actual MAX77705 negotiation code on a memory-only I2C bus."""
 import argparse
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -302,7 +303,7 @@ int main(void)
 '''
 args = argparse.ArgumentParser(description=__doc__)
 args.add_argument('--linux-checks', action='store_true',
-                  help='Repeat on Linux with Clang sanitizers and in a static ARM64 executable under QEMU')
+                  help='Repeat with Clang sanitizers and ARM64 GCC, using QEMU only on non-ARM hosts')
 args.add_argument('--ios-test', type=Path, help='Also build the memory-only test for ARM64 with the iPhone SDK')
 options = args.parse_args()
 with tempfile.TemporaryDirectory() as work:
@@ -319,9 +320,12 @@ with tempfile.TemporaryDirectory() as work:
         subprocess.run(['clang', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                         *common, '-o', str(sanitized)], check=True)
         subprocess.run([str(sanitized)], check=True)
-        subprocess.run(['aarch64-linux-gnu-gcc', '-static', '-O2', *common, '-o', str(arm)], check=True)
-        subprocess.run(['qemu-aarch64', str(arm)], check=True)
-        print('PASS: charger bus tests on host, ASan/UBSan and emulated ARM64')
+        native = platform.machine().lower() in ('arm64', 'aarch64')
+        compiler = ['gcc'] if native else ['aarch64-linux-gnu-gcc', '-static']
+        runner = [] if native else ['qemu-aarch64']
+        subprocess.run([*compiler, '-O2', *common, '-o', str(arm)], check=True)
+        subprocess.run([*runner, str(arm)], check=True)
+        print('PASS: charger bus tests on host, ASan/UBSan and', 'native' if native else 'emulated', 'ARM64')
     if options.ios_test:
         subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64-apple-ios16.5',
                         '-O1', *common, '-o', str(options.ios_test)], check=True)

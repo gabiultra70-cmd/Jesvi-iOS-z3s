@@ -1,0 +1,39 @@
+name: Prepare z3s host Mesa
+description: Reuse the host compiler outputs only when all source and toolchain inputs match.
+outputs:
+  key:
+    description: Exact key for this runner and its tracked input files
+    value: ${{ steps.inputs.outputs.key }}
+  ready:
+    description: True only after verification and restoration
+    value: ${{ steps.verify.outputs.ready }}
+runs:
+  using: composite
+  steps:
+    - name: Identify the compiler, SDK and Mesa sources
+      id: inputs
+      shell: bash
+      run: |
+        key=$(python3 ci/z3s-mesa-cache.py key)
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+    - name: Reuse host Mesa files on this branch
+      if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/z3s-ios16-')
+      id: cache
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: .cache/z3s-host-mesa
+        key: ${{ steps.inputs.outputs.key }}
+    - name: Verify the archived host outputs
+      id: verify
+      shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        MESA_KEY: ${{ steps.inputs.outputs.key }}
+      run: |
+        set -eu
+        test -n "$MESA_KEY"
+        if [ "$CACHE_HIT" = true ] && python3 ci/z3s-mesa-cache.py restore "$MESA_KEY"; then
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+        fi
