@@ -118,7 +118,8 @@ jobs:
   z3s-graphics:
     if: startsWith(github.head_ref || github.ref_name, 'codex/z3s-ios16-')
     needs: checks
-    runs-on: macos-15-intel
+    # Run the NEON comparison natively as well as under Linux emulation.
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -196,5 +197,7 @@ jobs:
           clang -std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
             -iquote userland/src tools/tests/biplanar.c -o "$RUNNER_TEMP/biplanar-sanitized"
           "$RUNNER_TEMP/biplanar-sanitized"
+      - name: Verify the charger fallback under sanitizers and ARM64 emulation
+        run: python3 tools/power/test_charger.py --linux-checks
       - name: Exercise Metal shader translation on Mesa softpipe
         run: bash ci/check-z3s-air.sh

@@ -301,6 +301,8 @@ int main(void)
 }
 '''
 args = argparse.ArgumentParser(description=__doc__)
+args.add_argument('--linux-checks', action='store_true',
+                  help='Repeat on Linux with Clang sanitizers and in a static ARM64 executable under QEMU')
 args.add_argument('--ios-test', type=Path, help='Also build the memory-only test for ARM64 with the iPhone SDK')
 options = args.parse_args()
 with tempfile.TemporaryDirectory() as work:
@@ -311,6 +313,15 @@ with tempfile.TemporaryDirectory() as work:
               '-iquote', str(root / 'xnu/files/bsd/sys'), str(cfile)]
     subprocess.run([shutil.which('cc') or 'cc', *common, '-o', str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
+    if options.linux_checks:
+        sanitized = Path(work) / 'charging-sanitized'
+        arm = Path(work) / 'charging-arm64'
+        subprocess.run(['clang', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        *common, '-o', str(sanitized)], check=True)
+        subprocess.run([str(sanitized)], check=True)
+        subprocess.run(['aarch64-linux-gnu-gcc', '-static', '-O2', *common, '-o', str(arm)], check=True)
+        subprocess.run(['qemu-aarch64', str(arm)], check=True)
+        print('PASS: charger bus tests on host, ASan/UBSan and emulated ARM64')
     if options.ios_test:
         subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64-apple-ios16.5',
                         '-O1', *common, '-o', str(options.ios_test)], check=True)
