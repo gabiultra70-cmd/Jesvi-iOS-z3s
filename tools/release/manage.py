@@ -98,6 +98,8 @@ def touchid_inputs():
 def doctor(device, images=False, experimental_kernel=False):
     d = profile(device)
     problems = []
+    from signature_policy import blockers as signature_blockers
+    problems.extend(signature_blockers(ROOT))
     if d['status'] == 'unmaintained' and not experimental_kernel:
         problems.append('target has no qualified board profile or build adapter')
     if platform.system() != 'Darwin':
