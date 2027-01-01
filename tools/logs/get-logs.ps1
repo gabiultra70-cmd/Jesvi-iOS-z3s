@@ -41,7 +41,7 @@ try {
     if ((& $fb devices 2>$null) -match '^xnuloader\s+fastboot') {
         Grab 'last-run' @()
         $staged = "$out\last-run.bin"
-        if ((Test-Path $staged) -and -not (Select-String -LiteralPath $staged -SimpleMatch '== KERNEL LOG ==' -Quiet)) {
+        if ((Test-Path $staged) -and -not (Select-String -LiteralPath $staged -Pattern '^== KERNEL LOG \(' -Quiet)) {
             Remove-Item -LiteralPath $staged
         }
     }

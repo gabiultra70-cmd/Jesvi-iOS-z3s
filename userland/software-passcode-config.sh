@@ -3,8 +3,13 @@
 # its tracked boot line; an explicit other DEVICE keeps its existing behavior.
 if [ -z "${SOFTWARE_PASSCODE+x}" ]; then
 	SOFTWARE_PASSCODE=0
-	if [ "${DEVICE:-x1slte}" = x1slte ] &&
-	    grep -Eq '(^|[[:space:]])softpasscode=1([[:space:]]|$)' ../devices/exynos990/x1slte/x1slte.cmdline; then
+	case "${JESVI_TARGET:-${DEVICE:-x1slte}}" in
+		x1slte) passcode_line=../devices/exynos990/x1slte/x1slte.cmdline ;;
+		z3s)    passcode_line=../devices/exynos990/z3s/z3s.cmdline ;;
+		*)      passcode_line= ;;
+	esac
+	if [ -n "$passcode_line" ] &&
+	    grep -Eq '(^|[[:space:]])softpasscode=1([[:space:]]|$)' "$passcode_line"; then
 		SOFTWARE_PASSCODE=1
 	fi
 fi

@@ -32,9 +32,11 @@ export VAR_OVERLAY=var-y2s
 # y2s has no rootless /var/jb prefix: the inherited x1slte account-store job
 # would fail at /var/jb/bin/sh on every boot. Opt out unless explicitly enabled.
 export ACCOUNT_RELAY=${ACCOUNT_RELAY:-0}
-# The shared softpasscode mod belongs to x1slte's bootline and software bag; y2s
-# boots without it. The target carries the same opt-out for generated bootlines.
-export JESVI_MODS_DISABLE=${JESVI_MODS_DISABLE:-softpasscode}
+# y2s has no software bag on existing data volumes. Keep its explicit opt-out,
+# but let the z3s profile include the complete, fail-closed passcode chain.
+if [ "${JESVI_TARGET:-${DEVICE:-y2s}}" = y2s ]; then
+	export JESVI_MODS_DISABLE=${JESVI_MODS_DISABLE:-softpasscode}
+fi
 set +u # Legacy environment setup reads optional unset variables.
 source ../xnu/xnu-env.sh
 set -u
@@ -88,6 +90,7 @@ cp obj/clockd ../prebuilt/userland/clockd
 bash ../tools/aod/build.sh
 cp ../out/aod/libredwood-alwayson.dylib ../prebuilt/userland/libredwood-alwayson.dylib
 cp ../out/aod/aod-preview ../prebuilt/userland/aod-preview
+cp ../out/aod/apply-display-refresh ../prebuilt/userland/apply-display-refresh
 # mali2metal's marker for scripts (src/m2m_mark.c; the tour, m2m.tour, uses it)
 $DYN -o obj/m2m_mark src/m2m_mark.c
 # preferences without Settings' UI (x1slte: WebKit's VP9/VP8 software decoders; src/prefset.c).

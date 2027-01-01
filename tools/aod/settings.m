@@ -63,21 +63,57 @@ static void store(id self,NSArray *items){
     [super viewWillDisappear:animated];if(token>=0)notify_cancel(token);token=-1;
 }
 @end
+@interface RWRefreshController:PSListController
+@end
+@implementation RWRefreshController
+- (NSArray*)specifiers{
+    self.title=@"Refresh Rate";
+    PSSpecifier *group=[PSSpecifier preferenceSpecifierNamed:nil target:nil set:NULL get:NULL detail:Nil cell:0 edit:Nil];
+    [group setProperty:@"Changes apply after restarting. The verified 120 Hz panel mode runs at 1080 × 2400; 60 Hz keeps the native 1440 × 3200 mode." forKey:@"footerText"];
+    PSSpecifier *s=[PSSpecifier preferenceSpecifierNamed:@"120 Hz" target:self set:@selector(setValue:specifier:) get:@selector(value:) detail:Nil cell:6 edit:Nil];
+    [s setProperty:@"Use120Hz" forKey:@"redwoodKey"];[s setProperty:@NO forKey:@"default"];
+    NSArray *items=@[group,s];store(self,items);return items;
+}
+- (NSNumber*)value:(PSSpecifier*)s{
+    NSUserDefaults *d=[[NSUserDefaults alloc]initWithSuiteName:@"com.redwood.displayrefresh"];
+    return @([d boolForKey:[s propertyForKey:@"redwoodKey"]]);
+}
+- (void)setValue:(NSNumber*)value specifier:(PSSpecifier*)specifier{
+    NSUserDefaults *d=[[NSUserDefaults alloc]initWithSuiteName:@"com.redwood.displayrefresh"];
+    [d setBool:value.boolValue forKey:[specifier propertyForKey:@"redwoodKey"]];
+    [d synchronize];
+    UIAlertController *a=[UIAlertController alertControllerWithTitle:@"Restart Required"
+        message:value.boolValue?@"120 Hz will be applied at the next restart. The display will use 1080 × 2400.":@"60 Hz will be applied at the next restart. The display will use its native 1440 × 3200 mode."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];[self reloadSpecifiers];
+}
+@end
 static NSArray*(*original)(id,SEL);
 static BOOL hooked;
 static atomic_bool queued;
 static NSArray *rootSpecs(id self,SEL cmd){
     NSArray *base=original(self,cmd);if(![base isKindOfClass:NSArray.class])return base;
-    NSMutableArray *items=[base mutableCopy];NSUInteger index=items.count;
+    NSMutableArray *items=[base mutableCopy];NSUInteger displayIndex=items.count;BOOL hasRefresh=NO,hasAod=NO;
     for(NSUInteger i=0;i<items.count;i++)if([items[i] respondsToSelector:@selector(propertyForKey:)]){
         NSString *key=[items[i] propertyForKey:@"id"];
-        if([key isEqual:@"redwood.alwayson"])return base;
-        if([key isEqual:@"DISPLAY_AND_BRIGHTNESS"])index=i+1;
+        if([key isEqual:@"redwood.displayrefresh"])hasRefresh=YES;
+        if([key isEqual:@"redwood.alwayson"])hasAod=YES;
+        if([key isEqual:@"DISPLAY_AND_BRIGHTNESS"])displayIndex=i+1;
     }
-    PSSpecifier *row=[PSSpecifier preferenceSpecifierNamed:@"Always-On Display" target:nil set:NULL get:NULL detail:RWAlwaysOnController.class cell:1 edit:Nil];
-    [row setProperty:@"redwood.alwayson" forKey:@"id"];
-    [row setProperty:[UIImage systemImageNamed:@"sun.min"] forKey:@"iconImage"];
-    [items insertObject:row atIndex:index];store(self,items);return items;
+    if(!hasRefresh){
+        PSSpecifier *row=[PSSpecifier preferenceSpecifierNamed:@"Refresh Rate" target:nil set:NULL get:NULL detail:RWRefreshController.class cell:1 edit:Nil];
+        [row setProperty:@"redwood.displayrefresh" forKey:@"id"];
+        [row setProperty:[UIImage systemImageNamed:@"arrow.up.arrow.down"] forKey:@"iconImage"];
+        [items insertObject:row atIndex:MIN(displayIndex,items.count)];
+    }
+    if(!hasAod){
+        PSSpecifier *row=[PSSpecifier preferenceSpecifierNamed:@"Always-On Display" target:nil set:NULL get:NULL detail:RWAlwaysOnController.class cell:1 edit:Nil];
+        [row setProperty:@"redwood.alwayson" forKey:@"id"];
+        [row setProperty:[UIImage systemImageNamed:@"sun.min"] forKey:@"iconImage"];
+        [items addObject:row];
+    }
+    if(items.count!=base.count)store(self,items);return items;
 }
 static void refresh(UIViewController *c,Class root,unsigned depth){
     if(!c||depth>16)return;

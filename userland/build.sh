@@ -372,6 +372,7 @@ if [ -d $IOS/rootfs/usr/lib ]; then
 			-o obj/libredwood-alwayson.dylib ../tools/aod/alwayson.m ../tools/aod/settings.m
 		$DYN -fobjc-arc -fblocks -framework Foundation -framework IOKit \
 			-o obj/aod-preview ../tools/aod/control.m
+		$DYN -fobjc-arc -framework Foundation -o obj/apply-display-refresh ../tools/aod/apply-display-refresh.m
 		# ... the tweak loader of the package manager's prefix (src/inject_tweaks.c): it goes into a
 		# program either as the one library the kernel inserts or opened by a library of ours
 		$DYN -dynamiclib -install_name /redwood/lib/libredwood-tweaks.dylib -framework CoreFoundation -lobjc \
@@ -691,8 +692,9 @@ if [ -d $IOS/rootfs/usr/lib ]; then
 		*) echo "$library $names" ;;
 		esac
 	done > root/etc/inject.conf
-	if [ "${DEVICE:-x1slte}" = x1slte ]; then
-		python3 ../tools/aod/prepare-root.py root --binaries obj
+	AOD_DEVICE=${JESVI_TARGET:-${DEVICE:-x1slte}}
+	if [ "$AOD_DEVICE" = x1slte ] || [ "$AOD_DEVICE" = z3s ]; then
+		python3 ../tools/aod/prepare-root.py root --binaries obj --device "$AOD_DEVICE"
 	fi
 	cp $IOS/var.skel root/etc/var.skel              # the directories init creates in /private/var
 	# time zones: the template's links go in a circle until the time zone daemon has run (/usr/share/zoneinfo

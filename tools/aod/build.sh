@@ -18,8 +18,10 @@ flags=(-target arm64-apple-ios16.0 -isysroot "$sdk" -fobjc-arc -fblocks -O2 -Wal
   -F"$sdk/System/Library/PrivateFrameworks" -framework Preferences \
   -Wl,-install_name,/redwood/lib/libredwood-alwayson.dylib \
   tools/aod/alwayson.m tools/aod/settings.m -o "$output/libredwood-alwayson.dylib"
+"$cc" "${flags[@]}" -framework Foundation tools/aod/apply-display-refresh.m -o "$output/apply-display-refresh"
 /usr/bin/codesign -f -s - "$output/libredwood-alwayson.dylib"
 /usr/bin/codesign -f -s - "$output/RedwoodAlwaysOn.dylib"
 /usr/bin/codesign -f -s - "$output/RedwoodAODPreview.dylib"
 /usr/bin/codesign -f -s - "$output/aod-preview"
-echo "Built native AOD service, Settings, preview and helper. Nothing installed or restarted."
+/usr/bin/codesign -f -s - "$output/apply-display-refresh"
+echo "Built native AOD service, Settings, preview, and z3s refresh helper. Nothing installed or restarted."
