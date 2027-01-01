@@ -18,11 +18,11 @@ def config(device=None, override=None, target=None):
     return subprocess.run(['bash', '-c', 'source ./software-passcode-config.sh; printf "%s" "$SOFTWARE_PASSCODE"'],
                           cwd=repo/'userland', env=env, capture_output=True, text=True)
 for device in (None, 'x1slte', 'z3s'):
-    r=config(device); assert r.returncode == 0 and r.stdout == '1'
-r=config('redwood'); assert r.returncode == 0 and r.stdout == '0'
-r=config('redwood', target='z3s'); assert r.returncode == 0 and r.stdout == '1'
-r=config('z3s', target='redwood'); assert r.returncode == 0 and r.stdout == '0'
-r=config('x1slte', '0'); assert r.returncode == 0 and r.stdout == '0'
+    r=config(device); assert r.returncode == 0 and r.stdout == '1', (device, r.returncode, r.stdout, r.stderr)
+r=config('redwood'); assert r.returncode == 0 and r.stdout == '0', ('redwood', r.returncode, r.stdout, r.stderr)
+r=config('redwood', target='z3s'); assert r.returncode == 0 and r.stdout == '1', ('JESVI_TARGET wins', r.returncode, r.stdout, r.stderr)
+r=config('z3s', target='redwood'); assert r.returncode == 0 and r.stdout == '0', ('JESVI_TARGET redwood', r.returncode, r.stdout, r.stderr)
+r=config('x1slte', '0'); assert r.returncode == 0 and r.stdout == '0', ('explicit passcode off', r.returncode, r.stdout, r.stderr)
 assert config('x1slte', 'invalid').returncode != 0
 line=(repo/'devices/exynos990/x1slte/x1slte.cmdline').read_text().strip()
 z3s_line=(repo/'devices/exynos990/z3s/z3s.cmdline').read_text().strip()
