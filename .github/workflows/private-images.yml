@@ -97,6 +97,10 @@ jobs:
       family: ${{ steps.pick.outputs.family }}
       y2s_family: ${{ steps.pick.outputs.y2s_family }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
       - name: Pick the phones to build
         id: pick
         env:
@@ -137,6 +141,8 @@ jobs:
             echo "::error::Provision the reviewed private inputs and set ENABLE_PRIVATE_IMAGE_BUILDS=true."
             exit 1
           fi
+      - name: Require verifiable code-signature policy
+        run: python3 tools/release/signature_policy.py
   y2s-board:
     name: "S20+ / S20 Ultra: UEFI loader"
     needs: configuration
