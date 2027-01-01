@@ -2,7 +2,7 @@ name: S20 Ultra Mali-G77 Metal
 run-name: SM-G988B graphics tests and arm64e build
 on:
   push:
-    branches: [ios27-z3s]
+    branches: [ios27-z3s, codex/ios27-z3s-current-blable-base-20270101]
     paths:
       - .github/workflows/z3s-malimetal.yml
       - ports/darwin27/prepare.py

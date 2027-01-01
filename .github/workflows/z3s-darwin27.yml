@@ -2,7 +2,7 @@ name: S20 Ultra Darwin 27 kernel and loader
 run-name: SM-G988B RAM tests · Darwin 27 port
 on:
   push:
-    branches: [ios27-z3s]
+    branches: [ios27-z3s, codex/ios27-z3s-current-blable-base-20270101]
     paths:
       - ports/darwin27/**
       - .github/workflows/z3s-darwin27.yml
