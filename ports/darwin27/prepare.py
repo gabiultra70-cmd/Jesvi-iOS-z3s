@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Materialize a fresh z3s kernel and loader tree from the pinned HakiOS revision."""
+"""Materialize a fresh z3s kernel and loader tree from the pinned blable iOS 27.2 source."""
 import argparse
 import json
 import os
@@ -13,8 +13,8 @@ import tempfile
 
 PORT = Path(__file__).resolve().parent
 REPO = PORT.parents[1]
-PIN = "608fd0daaf3855e9e697c7bdd812d6f577ebfa3c"
-SOURCE = "https://github.com/blable3121/Jesvi-iOS.git"
+PIN = "c0aec6618e5e8790579de2aedb8cde507a19c64a"
+SOURCE = "https://github.com/blable3121/iOS-c2s.git"
 GIT = os.environ.get("GIT_EXE", "git")
 # The kit contains only open boot components and a minimal test root.
 INPUTS = [

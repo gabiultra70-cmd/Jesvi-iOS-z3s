@@ -2,7 +2,7 @@
 
 This branch builds a diagnostic kernel and UEFI loader for the **Exynos 990, 12 GB / 128 GB** variant. The project targets the iPhone 11 iOS 27.2 user environment. The diagnostic archive contains no Apple firmware or iOS user interface and cannot be installed in recovery.
 
-The [reference port](https://github.com/blable3121/Jesvi-iOS/tree/608fd0daaf3855e9e697c7bdd812d6f577ebfa3c) reports a Note20 Ultra boot. We use its XNU 12377.121.6 tree with its GICv2 CPU signalling changes, Exynos clock control and Mali-G77 driver. The kernel release number and the target iOS version are separate. See the [upstream notices](https://github.com/blable3121/Jesvi-iOS/blob/608fd0daaf3855e9e697c7bdd812d6f577ebfa3c/NOTICE.md) for the applicable licences.
+The [reference port](https://github.com/blable3121/iOS-c2s/tree/c0aec6618e5e8790579de2aedb8cde507a19c64a) reports a Note20 Ultra boot. We use its XNU 12377.121.6 tree with its GICv2 CPU signalling changes, Exynos clock control and Mali-G77 driver. The kernel release number and the target iOS version are separate. See the [upstream notices](https://github.com/blable3121/iOS-c2s/blob/c0aec6618e5e8790579de2aedb8cde507a19c64a/NOTICE.md) for the applicable licences.
 
 ## Board differences
 
@@ -19,7 +19,7 @@ The diagnostic profiles request one core, seven cores, then seven with Mali and 
 To prepare a tree on Linux with Git and Python 3.12 or newer, from the top of this repository, use the following commands with empty destination directories.
 
 ```sh
-git clone --no-checkout --depth 1 -b ios27-c2s https://github.com/blable3121/Jesvi-iOS.git ../reference
+git clone --no-checkout --depth 1 -b main https://github.com/blable3121/iOS-c2s.git ../reference
 python3 ports/darwin27/prepare.py ../reference ../phone
 ```
 

@@ -39,7 +39,7 @@ jobs:
           echo "PIN=$pin" >> "$GITHUB_ENV"
           cd "$RUNNER_TEMP"
           git init -q upstream
-          git -C upstream fetch --no-tags --depth=1 https://github.com/blable3121/Jesvi-iOS.git "$pin"
+          git -C upstream fetch --no-tags --depth=1 https://github.com/blable3121/iOS-c2s.git "$pin"
           test "$(git -C upstream rev-parse FETCH_HEAD)" = "$pin"
           mkdir driver
           git -C upstream archive "$pin" -- graphics/mali include kernel/host/xnu-clang kernel/deps/hostinc NOTICE.md LICENSES | tar -xf - -C driver
@@ -116,7 +116,7 @@ jobs:
           cp "$MESA_OUT/mesa-26.2.6/docs/license.rst" graphics-test/MESA.rst
           tail -30 tests.log | cut -c1-200 > graphics-test/tests.txt
           cd graphics-test
-          printf '%s\n' "Source https://github.com/blable3121/Jesvi-iOS/tree/$PIN/graphics/mali" \
+          printf '%s\n' "Source https://github.com/blable3121/iOS-c2s/tree/$PIN/graphics/mali" \
             'Unmodified arm64e link output for development. No Apple firmware.' \
             'No phone validation. Do not flash or install.' > READ-ME-FIRST.txt
           sha256sum MaliMetal > SHA256SUMS
