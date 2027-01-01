@@ -7,17 +7,21 @@ import subprocess
 import tempfile
 
 repo = Path(__file__).resolve().parents[2]
-def config(device=None, override=None):
+def config(device=None, override=None, target=None):
     env = os.environ.copy()
     env.pop('DEVICE', None)
+    env.pop('JESVI_TARGET', None)
     env.pop('SOFTWARE_PASSCODE', None)
     if device is not None: env['DEVICE'] = device
+    if target is not None: env['JESVI_TARGET'] = target
     if override is not None: env['SOFTWARE_PASSCODE'] = override
     return subprocess.run(['bash', '-c', 'source ./software-passcode-config.sh; printf "%s" "$SOFTWARE_PASSCODE"'],
                           cwd=repo/'userland', env=env, capture_output=True, text=True)
 for device in (None, 'x1slte', 'z3s'):
     r=config(device); assert r.returncode == 0 and r.stdout == '1'
 r=config('redwood'); assert r.returncode == 0 and r.stdout == '0'
+r=config('redwood', target='z3s'); assert r.returncode == 0 and r.stdout == '1'
+r=config('z3s', target='redwood'); assert r.returncode == 0 and r.stdout == '0'
 r=config('x1slte', '0'); assert r.returncode == 0 and r.stdout == '0'
 assert config('x1slte', 'invalid').returncode != 0
 line=(repo/'devices/exynos990/x1slte/x1slte.cmdline').read_text().strip()
