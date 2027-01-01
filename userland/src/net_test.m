@@ -18,9 +18,9 @@
  *   reach NAME            what SCNetworkReachability says: the question applications ask first
  *   wait SECONDS
  *   wifi                  what the job com.redwood.wifi runs in every image: if the kernel was
- *                         started with wifi=1, wait for the radio's interface (en0) to appear,
- *                         and ask for it to be configured by DHCP ("dhcp en0") only if configd
- *                         has no network service of its own for it; else nothing
+ *                         started with wifi=1 or wifi_pcie=4, wait for en0 and its configd
+ *                         service; if DHCP has not given it an address, ask IPConfiguration to
+ *                         configure it and wait again
  *   watch SECONDS         for so long, say when configd's store changes what tells an interface's
  *                         state: State:/Network/Service/.../IPv4, State:/Network/Interface/en0/...,
  *                         State:/Network/Global/IPv4 (the key, whether it is there, the names in it;
@@ -125,8 +125,10 @@ show(const char *only, bool quiet)
 			printf("\n");
 		} else if (a->ifa_addr->sa_family == AF_INET) {
 			struct sockaddr_in *in = (struct sockaddr_in *)a->ifa_addr, *mask = (struct sockaddr_in *)a->ifa_netmask;
+			uint32_t address = ntohl(in->sin_addr.s_addr);
+			bool routable = address != INADDR_ANY && (address >> 24) != 127 && (address & 0xffff0000u) != 0xa9fe0000u;
 
-			has_ipv4 = true;
+			has_ipv4 |= routable && (a->ifa_flags & IFF_UP) != 0;
 			if (!quiet) {
 				printf("net_test: %s: inet %s", a->ifa_name, inet_ntop(AF_INET, &in->sin_addr, text, sizeof(text)));
 				printf(" netmask %s\n", mask ? inet_ntop(AF_INET, &mask->sin_addr, text, sizeof(text)) : "?");
@@ -385,7 +387,8 @@ reach(const char *name)
  * DHCP by itself, and it has to be the one that does: wifid takes the interface for usable only
  * when the address appears under a service whose settings name en0, and the service "dhcp en0"
  * makes has none (Settings then shows a spinner where the tick belongs). Only a kernel without
- * those IOKit objects gets the call.
+ * those IOKit objects gets the call. A user-domain launch job cannot make the privileged
+ * setservice request below, so keep that recovery root-only and let configd own the normal path.
  */
 static void
 wifi(void)
@@ -393,7 +396,7 @@ wifi(void)
 	char arguments[1024] = "";
 	size_t size = sizeof(arguments) - 1;
 	double start = seconds();
-	bool wanted = false, there = false;
+	bool wanted = false, there = false, configd_has_it = false;
 
 	if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) != 0) {
 		return;
@@ -416,7 +419,7 @@ wifi(void)
 	for (;;) {
 		SCDynamicStoreRef session = SCDynamicStoreCreate(NULL, CFSTR("net_test"), NULL, NULL);
 		NSArray *keys = session ? CFBridgingRelease(SCDynamicStoreCopyKeyList(session, CFSTR("Setup:/Network/Service/[^/]+/Interface"))) : nil;
-		bool configd_has_it = false;
+		configd_has_it = false;
 
 		for (NSString *key in keys) {
 			NSDictionary *interface = CFBridgingRelease(SCDynamicStoreCopyValue(session, (__bridge CFStringRef)key));
@@ -427,16 +430,46 @@ wifi(void)
 			CFRelease(session);
 		}
 		if (configd_has_it) {
-			printf("net_test: wifi: configd has a network service for en0 after %.1f s: it configures it itself\n", seconds() - start);
-			return;
+			break;
 		}
 		if (seconds() - start > 30) {
 			break;
 		}
 		usleep(500000);
 	}
-	printf("net_test: wifi: configd has no network service for en0 (a kernel without its IOKit objects): DHCP asked for\n");
-	dhcp("en0");
+	if (configd_has_it) {
+		printf("net_test: wifi: configd has a network service for en0 after %.1f s\n", seconds() - start);
+	} else {
+		printf("net_test: wifi: configd has no network service for en0 after %.1f s\n", seconds() - start);
+		if (geteuid() == 0) {
+			printf("net_test: wifi: root is requesting DHCP for en0\n");
+			dhcp("en0");
+		} else {
+			printf("net_test: wifi: uid %u cannot request DHCP; waiting for configd/wifid\n", (unsigned)geteuid());
+		}
+	}
+	/* Seeing a Setup:/ service is not the same as having a usable connection. configd can
+	 * publish the service before DHCP completes, so give its own DHCP client a short window. */
+	for (unsigned waited = 0; waited < 20; waited++) {
+		if (show("en0", true)) {
+			printf("net_test: wifi: en0 has IPv4 after %.1f s\n", seconds() - start);
+			return;
+		}
+		usleep(1000000);
+	}
+	if (geteuid() == 0) {
+		printf("net_test: wifi: en0 still has no IPv4 after %.1f s; requesting DHCP once\n", seconds() - start);
+		dhcp("en0");
+		for (unsigned waited = 0; waited < 15; waited++) {
+			if (show("en0", true)) {
+				printf("net_test: wifi: en0 acquired IPv4 after DHCP recovery (%.1f s total)\n", seconds() - start);
+				return;
+			}
+			usleep(1000000);
+		}
+	}
+	printf("net_test: wifi: en0 still has no routable IPv4 after %.1f s; inspect configd, wifid and DHCP before browser tests\n",
+	    seconds() - start);
 }
 
 /* ---- watch ------------------------------------------------------------------------------------------ */

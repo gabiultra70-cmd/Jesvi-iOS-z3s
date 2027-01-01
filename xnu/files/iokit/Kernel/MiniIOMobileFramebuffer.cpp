@@ -566,6 +566,10 @@ micros(uint64_t absolute)
 
 /* x1slte: the refresh the panel was switched to (fb_mode=1: 120), which wins over fb_hz; 0 while none was */
 static uint32_t gModeHz;
+/* A userland reader (backboardd's Redwood injector) needs the live rate when the
+ * z3s preference switches the panel after boot, because kern.bootargs stays fb_mode=0. */
+SYSCTL_UINT(_kern, OID_AUTO, redwood_fb_hz, CTLFLAG_RD | CTLFLAG_LOCKED, &gModeHz, 0,
+    "live panel rate set by fb.mode; zero means the native boot mode");
 
 static inline uint32_t
 refreshHz(void)

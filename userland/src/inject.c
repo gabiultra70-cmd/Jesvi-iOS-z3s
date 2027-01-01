@@ -1876,8 +1876,17 @@ redwood_init(void)
 		 * CoreAnimation's frame clock at the panel's rate (A, 2026-11-14). The driver publishes 120 Hz in TimingElements,
 		 * but the window server's own clock stayed at 60 (CADisplay.refreshRate 0.016667 asked from a process, with the
 		 * panel scanning 120): it went to 120 only with CA_HEARTBEAT_RATE=120 (docs/devices/x1slte/display.md, the FHD+/120
-		 * retest). fb_mode 1 and 3 run the panel at 120; caenv=CA_HEARTBEAT_RATE=N (below) overrides.
+		 * retest). Read the live framebuffer rate first because the z3s Settings switch is applied after boot; retain the
+		 * existing boot-arg path for devices that select a 120 Hz mode before launchd starts.
 		 */
+		uint32_t live_hz = 0;
+		size_t hz_size = sizeof(live_hz);
+		if (getenv("CA_HEARTBEAT_RATE") == NULL &&
+		    sysctlbyname("kern.redwood_fb_hz", &live_hz, &hz_size, NULL, 0) == 0 && hz_size == sizeof(live_hz) &&
+		    live_hz == 120) {
+			setenv("CA_HEARTBEAT_RATE", "120", 1);
+			say("redwood: CoreAnimation's frame clock at 120 a second (live framebuffer rate)\n");
+		}
 		if (getenv("CA_HEARTBEAT_RATE") == NULL && sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
 			const char *mode = strstr(arguments, "fb_mode=");
 

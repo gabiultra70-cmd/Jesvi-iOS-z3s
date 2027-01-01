@@ -4,8 +4,8 @@
 <dict>
 	<key>Label</key>
 	<string>com.redwood.wifi</string>
-	<!-- with wifi=1 among the kernel's arguments: has configd configure the radio's interface (src/net_test.m,
-	     "wifi"); without, it ends at once -->
+	<!-- with wifi=1 or wifi_pcie=4 (the S20 Ultra's BCM4375) among the kernel arguments, wait for en0 and
+	     for configd/IPConfiguration to finish DHCP (src/net_test.m, "wifi") -->
 	<key>ProgramArguments</key>
 	<array>
 		<string>/redwood/bin/net_test</string>

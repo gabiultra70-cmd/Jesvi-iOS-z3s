@@ -15,12 +15,19 @@ def config(device=None, override=None):
     if override is not None: env['SOFTWARE_PASSCODE'] = override
     return subprocess.run(['bash', '-c', 'source ./software-passcode-config.sh; printf "%s" "$SOFTWARE_PASSCODE"'],
                           cwd=repo/'userland', env=env, capture_output=True, text=True)
-for device in (None, 'x1slte'):
+for device in (None, 'x1slte', 'z3s'):
     r=config(device); assert r.returncode == 0 and r.stdout == '1'
 r=config('redwood'); assert r.returncode == 0 and r.stdout == '0'
 r=config('x1slte', '0'); assert r.returncode == 0 and r.stdout == '0'
 assert config('x1slte', 'invalid').returncode != 0
 line=(repo/'devices/exynos990/x1slte/x1slte.cmdline').read_text().strip()
+z3s_line=(repo/'devices/exynos990/z3s/z3s.cmdline').read_text().strip()
+assert 'softpasscode=1' in z3s_line.split() and 'autounlock=0' in z3s_line.split()
+assert 'TARGET_DISABLE_MODS="softpasscode"' not in (repo/'devices/exynos990/z3s/target.conf').read_text()
+gpu_build=(repo/'userland/build-gpu-y2s.sh').read_text()
+assert 'if [ "${JESVI_TARGET:-${DEVICE:-y2s}}" = y2s ]; then' in gpu_build
+passcode_config=(repo/'userland/software-passcode-config.sh').read_text()
+assert 'case "${JESVI_TARGET:-${DEVICE:-x1slte}}" in' in passcode_config
 assert 'softpasscode=1' in line.split() and 'autounlock=0' in line.split()
 line=line.replace('@ROOT_PART@','super').replace('@ROOT_OFF@','0').replace('@ROOT_LEN@','100000000')
 assert len(line+' bt_addr=00:00:00:00:00:00') <= 550
