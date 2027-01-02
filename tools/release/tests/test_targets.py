@@ -42,7 +42,7 @@ class TargetTests(unittest.TestCase):
                          sorted((ROOT / 'devices/exynos990/z3s/z3s.cmdline').read_text().split()))
         words = line.split()
         for word in ('touch_ts=1', 'wifi_pcie=4', 'mali=1', 'metal=1', 'ufs_userdata_all=1', 'fb_mode=0',
-                     'cpuidle=1', 'dvfs_efficiency=1', 'dvfs_hot=76', 'softpasscode=1',
+                     'cpuidle=1', 'dvfs_efficiency=1', 'dvfs_hot=72', 'softpasscode=1',
                      'bms=1', 'bms_wdt=1', 'bms_ilim=1', 'bms_hv=1', 'bms_z3s=1', 'bms_design_mah=4855'):
             self.assertIn(word, words)
         for board in ('x1slte', 'y2s'):
