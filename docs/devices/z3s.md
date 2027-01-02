@@ -49,7 +49,15 @@ locks for each draw, allocation and command submission. GPU completion handlers 
 handling remain enabled. UIKit compatibility checks now run six times during startup,
 with additional checks when windows appear or an app becomes active.
 
+## Dynamic Island
+
+`island=1` enables iOS 16.5's native SystemAperture and Live Activity animations. The resting shape follows the S20 Ultra camera cut-out (21 x 21 pt). v4 expands it to 125.33 x 36.67 pt while an activity is active, matching iPhone 14 Pro SystemAperture metrics. The S20 hardware cut-out cannot behave exactly like iPhone hardware; this adapts the system UI geometry. A saved `/var/jb/etc/redwood-island.conf` can override the build default.
+
 ## Heat and battery
+
+In v4, `dvfs_hot=72` starts the first CPU/GPU thermal clock step at 72 C and the second at 80 C (v3 used 76/84 C). This gives sustained interactive loads more thermal headroom at the cost of some peak clock speed after those thresholds; the balance needs on-device measurement.
+
+
 
 In v1.0.1 the battery thermistor also informs the clock governor. At 40°C the
 CPU boost limits tighten and the GPU worker uses interrupts. At 42°C the GPU
@@ -172,6 +180,15 @@ driver clears a fault. A failed limit write disables further increases.
 The Settings label requires an active negotiation and a later sample showing
 8.5–9.5 V with current flowing. An old kernel without the new readings displays
 **Unavailable**. A fast label alone cannot establish how fast the battery fills.
+
+At a valid battery temperature from just above 0 °C to below 50 °C, a thermal
+9 V block falls back to a measured 5 V session capped at 900 mA input and charge
+current. This keeps charging available around 40 °C without negotiating 9 V.
+At a USB-port reading of 60 °C, the fallback is capped at 500/500 mA and clears
+below 58 °C. Missing or invalid sensors, a charger fault, or a battery at/above
+50 °C do not get this fallback: current increases stay blocked and Samsung's
+100 mA charger floor applies at the battery stop. The driver never ignores the
+temperature sensors to force charging.
 
 Use the following host checks before interpreting results on a phone.
 

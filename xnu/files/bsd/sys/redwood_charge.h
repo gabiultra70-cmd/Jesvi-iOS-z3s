@@ -49,7 +49,7 @@ static inline enum rw_fast_guard
 rw_fast_guard_next(enum rw_fast_guard previous, int32_t battery, int32_t charger, int32_t port)
 {
     if (battery == INT32_MIN || charger == INT32_MIN || port == INT32_MIN ||
-        charger <= -200 || port <= -200) return RW_FAST_SENSOR;
+        battery <= -200 || charger <= -200 || port <= -200) return RW_FAST_SENSOR;
     int margin = previous == RW_FAST_OK ? 0 : 20;
     if (battery < 150 + margin || battery >= 400 - margin ||
         charger >= 600 - margin || port >= 600 - margin) return RW_FAST_THERMAL;
@@ -105,8 +105,7 @@ rw_charge_status(bool wired, bool wireless, bool charging, bool full, bool host,
     if (fault) return RW_CHARGE_FAULT;
     if (full) return RW_CHARGE_FULL;
     if (guard == RW_FAST_SENSOR) return RW_CHARGE_NO_SENSOR;
-    if (guard == RW_FAST_THERMAL) return RW_CHARGE_THERMAL;
-    if (!charging) return RW_CHARGE_PAUSED;
+    if (!charging) return guard == RW_FAST_THERMAL ? RW_CHARGE_THERMAL : RW_CHARGE_PAUSED;
     if (host) return RW_CHARGE_HOST;
     if (active && rw_measured_9v(mv) && ma > 0) return pd ? RW_CHARGE_PD9 : RW_CHARGE_AFC9;
     return RW_CHARGE_WIRED;
