@@ -47,12 +47,12 @@ queue once SpringBoard runs, only with `island=1`.
 | top gap `y` | **6 pt** (punch hole `punch-21`, user-chosen 2026-11-13 evening) | 11.33 |
 | width `w` | **21 pt** (same; before: 75, preset `18pro-small`) | 125.33 |
 | height `h` | **21 pt** (same; before: 28) | 36.67 |
-| Live Activity height `lh` | **32 pt** (see "Live Activity height" below) | -- |
+| Live Activity height `lh` | **36.667 pt** (v4 default) | -- |
 
 Override in `/var/jb/etc/redwood-island.conf` (e.g. `y=5 w=81 lh=34`; `off` = Apple's pill), then respring.
 Keys are case-insensitive since 2026-11-13 (`Y=5` used to be ignored silently).
 
-### Presets (2026-11-13, user-chosen names)
+### Presets
 
 Saved in the repo (`tools/island-presets/*.conf`) and on the phone (`/var/jb/etc/redwood-island.presets/`).
 Switch from the Mac with `tools/island-preset.sh NAME` (copies the preset to the conf, resprings; no reboot);
@@ -68,7 +68,8 @@ Switch from the Mac with `tools/island-preset.sh NAME` (copies the preset to the
 | `circle-24` | `y=5 w=24 h=24` | 24 x 24, 5 pt | round, just over the camera hole (user: good) |
 | `circle` | `y=6 w=22 h=22` | 22 x 22, 6 pt | round, a bit smaller, same centre |
 | `punch-21` | `y=6 w=21 h=21 lw=0 lh=32` | 21 x 21, 6 pt | punch hole, 32 pt tall during activities (the default 21:05..22:10) |
-| `punch-live18` | `y=6 w=21 h=21 lw=81 lh=36.667` | 21 x 21 at rest; **81 x 36.67 while a Live Activity runs** (the `18pro` pill) | user's "preset 2"; **the built-in default** since 2026-11-13 22:10 |
+| `punch-live14` | `y=6 w=21 h=21 lw=125.333 lh=36.667` | 21 x 21 at rest; **125.33 x 36.67 while a Live Activity runs** (iPhone 14 Pro metrics) | v4 default; resting size still covers the S20 camera hole |
+| `punch-live18` | `y=6 w=21 h=21 lw=81 lh=36.667` | 21 x 21 at rest; 81 x 36.67 while a Live Activity runs | smaller active pill |
 
 On the phone by hand: `cp /var/jb/etc/redwood-island.presets/NAME.conf /var/jb/etc/redwood-island.conf; /var/jb/usr/bin/sbreload`.
 Turning the island off altogether (iPhone X notch) is the boot argument `island=0`, not a preset.
@@ -76,7 +77,7 @@ Turning the island off altogether (iPhone X notch) is the boot argument `island=
 Keep the pill over the camera hole: the hole's bottom edge sits roughly 25-28 pt below the top, so a round pill much
 below ~22 pt would show the hole's edge (estimate; 24 pt user-checked as covering it, 22 pt to be checked).
 The conf is on the data volume: it survives reboots and new boot images, but a fresh install starts with the
-built-in default, which is `punch-21` from the boot image after 2026-11-13 21:05. A conf file defines the whole pill:
+built-in default, which is `punch-live14` in v4. A conf file defines the whole pill:
 what it leaves out (e.g. `h`) is Apple's value, not the built-in default.
 Log: `/var/mobile/Library/Logs/redwood-island.log`. 1 pt on the S20 panel ~ 0.18 mm.
 
@@ -86,14 +87,15 @@ SpringBoardUI's +load, SpringBoardUI throws "This process should not be linking 
 SpringBoardUI.framework" and SpringBoard crash-loops (timing-dependent). (userland/src/island_tweak.m
 and island-install.sh are that withdrawn version.)
 
-### The user's two punch-hole presets (2026-11-13)
+### S20 punch-hole presets
 
 | | Preset | At rest | While a Live Activity / system element shows |
 | --- | --- | --- | --- |
-| **1** | `punch-21` | 21 x 21 pt round, 6 pt from the top | 32 pt tall, at least 32 wide (`lh` default) |
-| **2** (built-in default since 2026-11-13 22:10) | `punch-live18` | the same | 81 x 36.67 pt: the iPhone 18 Pro pill (`lw=81 lh=36.667`) |
+| **1** | `punch-21` | 21 x 21 pt round, 6 pt from the top | 32 pt tall, at least 32 wide |
+| **2** (v4 built-in default) | `punch-live14` | 21 x 21 pt round, 6 pt from the top | 125.33 x 36.67 pt, iPhone 14 Pro active geometry |
+| **3** | `punch-live18` | 21 x 21 pt round, 6 pt from the top | 81 x 36.67 pt, smaller active pill |
 
-Switch: `tools/island-preset.sh punch-21` or `tools/island-preset.sh punch-live18` (a respring, no reboot).
+Switch: `tools/island-preset.sh punch-21`, `punch-live18`, or `punch-live14` (a respring, no reboot).
 
 **Changing the active (Live Activity) size:** edit `lw=` (width) and `lh=` (height) in
 `/var/jb/etc/redwood-island.conf`, then respring. Examples: `lw=75 lh=28` (18pro-small), `lw=81 lh=30.67`

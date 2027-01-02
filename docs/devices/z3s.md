@@ -49,7 +49,15 @@ locks for each draw, allocation and command submission. GPU completion handlers 
 handling remain enabled. UIKit compatibility checks now run six times during startup,
 with additional checks when windows appear or an app becomes active.
 
+## Dynamic Island
+
+`island=1` enables iOS 16.5's native SystemAperture and Live Activity animations. The resting shape follows the S20 Ultra camera cut-out (21 x 21 pt). v4 expands it to 125.33 x 36.67 pt while an activity is active, matching iPhone 14 Pro SystemAperture metrics. The S20 hardware cut-out cannot behave exactly like iPhone hardware; this adapts the system UI geometry. A saved `/var/jb/etc/redwood-island.conf` can override the build default.
+
 ## Heat and battery
+
+In v4, `dvfs_hot=72` starts the first CPU/GPU thermal clock step at 72 C and the second at 80 C (v3 used 76/84 C). This gives sustained interactive loads more thermal headroom at the cost of some peak clock speed after those thresholds; the balance needs on-device measurement.
+
+
 
 In v1.0.1 the battery thermistor also informs the clock governor. At 40°C the
 CPU boost limits tighten and the GPU worker uses interrupts. At 42°C the GPU
