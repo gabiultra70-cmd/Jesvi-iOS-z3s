@@ -23,7 +23,7 @@ program = r'''
 static bool data_host;
 static uint32_t bms_z3s = 1, ilim = 1, usb_ma = 1500;
 static enum rw_fast_guard fast_guard;
-static int32_t batt_deci = 250, chg_deci = 250;
+static int32_t batt_deci = 250, chg_deci = 250, usb_deci = 250;
 static int bus;
 static uint8_t regs[256];
 static bool redwood_usb_gadget_host(void) { return data_host; }
@@ -120,13 +120,14 @@ static void unplug(void)
     pd_ma = 3000;
     pd5 = 1500;
     fast_guard = RW_FAST_OK;
-    batt_deci = chg_deci = 250;
+    batt_deci = chg_deci = usb_deci = 250;
 }
 
 static void poll(int bc, int battery, int charger, int port, bool charging)
 {
     batt_deci = battery;
     chg_deci = charger;
+    usb_deci = port;
     fast_guard = rw_fast_guard_next(fast_guard, battery, charger, port);
     charger_limits(true, battery == INT32_MIN ? 2500 : battery * 10, bc, charging, adc == 6 ? 9000 : 5000);
 }
@@ -154,6 +155,7 @@ int main(void)
             assert(rw_adc_to_deci(raw, tables[t]) <= rw_adc_to_deci(raw - 1, tables[t]));
     }
     assert(rw_fast_guard_next(RW_FAST_OK, 149, 250, 250) == RW_FAST_THERMAL);
+    assert(rw_fast_guard_next(RW_FAST_OK, -200, 250, 250) == RW_FAST_SENSOR);
     assert(rw_fast_guard_next(RW_FAST_OK, 150, 599, 599) == RW_FAST_OK);
     assert(rw_fast_guard_next(RW_FAST_OK, 400, 250, 250) == RW_FAST_THERMAL);
     assert(rw_fast_guard_next(RW_FAST_THERMAL, 379, 579, 579) == RW_FAST_OK);
@@ -167,6 +169,8 @@ int main(void)
     assert(rw_charge_status(true,false,true,false,false,RW_FAST_OK,false,true,false,9010,900) == RW_CHARGE_AFC9);
     assert(rw_charge_status(true,false,true,false,false,RW_FAST_OK,false,true,true,5100,900) == RW_CHARGE_WIRED);
     assert(rw_charge_status(true,false,true,false,false,RW_FAST_OK,false,true,true,9000,0) == RW_CHARGE_WIRED);
+    assert(rw_charge_status(true,false,true,false,false,RW_FAST_THERMAL,false,false,false,5000,700) == RW_CHARGE_WIRED);
+    assert(rw_charge_status(true,false,false,false,false,RW_FAST_THERMAL,false,false,false,5000,0) == RW_CHARGE_THERMAL);
     assert(rw_charge_status(false,true,true,false,false,RW_FAST_OK,false,false,false,9000,0) == RW_CHARGE_WIRELESS);
     puts("PASS: z3s ADC calibration, thermal hysteresis and measured fast-charge indication");
 
@@ -247,9 +251,22 @@ int main(void)
             poll(0x83, fault == 0 ? 410 : 250, fault == 1 ? INT32_MIN : 250,
                  fault == 2 ? 600 : 250, fault != 3);
             assert(hv_state == HV_COOLING && resets == 1 && requests == 1);
-            assert(input_ma() <= 500 && charge_ma() <= 500);
+            if (fault == 0) assert(input_ma() <= 900 && charge_ma() <= 900);
+            else assert(input_ma() <= 500 && charge_ma() <= 500);
         }
     }
+    /* A hot battery stops 9 V but keeps a verified 5 V fallback at 900 mA. */
+    unplug();
+    for (unsigned i = 0; i < 5; ++i) poll(0x83, 400, 250, 250, true);
+    assert(!requests && hv_state == HV_IDLE && input_ma() == 900 && charge_ma() == 900);
+    /* A hot USB connector further reduces fallback to 500 mA. */
+    unplug();
+    for (unsigned i = 0; i < 5; ++i) poll(0x83, 400, 250, 600, true);
+    assert(!requests && hv_state == HV_IDLE && input_ma() == 500 && charge_ma() == 500);
+    /* At the battery's 50 C stop, the charger gets only its 100 mA floor. */
+    unplug();
+    for (unsigned i = 0; i < 5; ++i) poll(0x83, 500, 250, 250, true);
+    assert(!requests && hv_state == HV_IDLE && input_ma() <= 500 && charge_ma() == 100);
     unplug(); usb_ma = 100; data_host = true; connect();
     poll(0x83, 250, 250, 600, true);
     assert(input_ma() == 100 && charge_ma() <= 500);

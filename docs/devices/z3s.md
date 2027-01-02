@@ -181,6 +181,15 @@ The Settings label requires an active negotiation and a later sample showing
 8.5–9.5 V with current flowing. An old kernel without the new readings displays
 **Unavailable**. A fast label alone cannot establish how fast the battery fills.
 
+At a valid battery temperature from just above 0 °C to below 50 °C, a thermal
+9 V block falls back to a measured 5 V session capped at 900 mA input and charge
+current. This keeps charging available around 40 °C without negotiating 9 V.
+At a USB-port reading of 60 °C, the fallback is capped at 500/500 mA and clears
+below 58 °C. Missing or invalid sensors, a charger fault, or a battery at/above
+50 °C do not get this fallback: current increases stay blocked and Samsung's
+100 mA charger floor applies at the battery stop. The driver never ignores the
+temperature sensors to force charging.
+
 Use the following host checks before interpreting results on a phone.
 
 ```sh

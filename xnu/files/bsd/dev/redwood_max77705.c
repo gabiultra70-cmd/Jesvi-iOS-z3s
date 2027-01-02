@@ -527,6 +527,12 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 	bool host = redwood_usb_gadget_host();
 	bool warm_ok = temp_hundredths >= 1000 && temp_hundredths <= 4200;
 	bool fast_ok = warm_ok && (!bms_z3s || (fast_guard == RW_FAST_OK && chargeable));
+	/* Thermal limits may reject 9 V while a verified, low-current 5 V session
+	 * remains safe. Missing sensors, a battery outside 0..50 C, a non-charging
+	 * gauge state, or a latched negotiation fault keep the 500 mA fallback. */
+	bool thermal_5v_ok = bms_z3s && fast_guard == RW_FAST_THERMAL && chargeable &&
+	    batt_deci > 0 && batt_deci < 500 && hv_state != HV_FAULT;
+	bool charge_ok = bms_z3s ? (hv_state != HV_FAULT && (fast_ok || thermal_5v_ok)) : warm_ok;
 
 	if (!ilim) {
 		return;
@@ -605,7 +611,7 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 			m2m_klog('I', "DEV", "bms: hv: no 9 V on this plug-in: staying on 5 V");
 		}
 	}
-	if (warm_ok && (!bms_z3s || (fast_ok && hv_state != HV_FAULT))) {
+	if (charge_ok) {
 		if (hv_state == HV_ACTIVE) {
 			/* Respect the selected PD profile as well as Samsung's 9 V input limit. */
 			in_ma = rw_fast_input_ma(hv_pd, pd9_ma);
@@ -625,6 +631,15 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 			}
 		}
 	}
+	/* A thermally blocked 9 V session gets a conservative 5 V fallback.
+	 * Do not let the 5 V or advertised PD current raise it above 900 mA. */
+	if (thermal_5v_ok && hv_state != HV_ACTIVE) {
+	    if (in_ma > 900) in_ma = 900;
+	    if (cc_ma == 0 || cc_ma > 900) cc_ma = 900;
+	}
+	if (thermal_5v_ok && in_ma && cc_ma > in_ma) {
+	    cc_ma = in_ma;                /* do not exceed the verified 5 V source's input-current ceiling */
+	}
 	/*
 	 * Samsung's protection (exynos990-x1slte DTS, battery_v2), on the battery's own thermistor -- never the CPU's --
 	 * and the charger chip's for its rule. Only ever lowers. 0.1 C, 2 C hysteresis as Samsung's:
@@ -633,7 +648,7 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 	 *   charger chip >= 60 (back < 58): input 1000, charge 1900 mA
 	 */
 	{
-		static int hot_stop, cold_stop, swell, chg_hot;
+		static int hot_stop, cold_stop, swell, chg_hot, usb_hot;
 		int32_t t = batt_deci, c = chg_deci;
 		unsigned cap = 0;
 
@@ -654,7 +669,10 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 		if (c != INT32_MIN) {
 			chg_hot = chg_hot ? c >= 580 : c >= 600;
 		}
-		if (cap || chg_hot) {
+		if (usb_deci != INT32_MIN && usb_deci > -200) {
+			usb_hot = usb_hot ? usb_deci >= 580 : usb_deci >= 600;
+		}
+		if (cap || chg_hot || usb_hot) {
 			if (in_ma == 0) {
 				in_ma = usb_ma;                 /* the bootloader's values are not a limit we know */
 			}
@@ -668,39 +686,48 @@ charger_limits(bool wired, int32_t temp_hundredths, int bc, bool chargeable, int
 				in_ma = in_ma > 1000 ? 1000 : in_ma;
 				cc_ma = cc_ma > 1900 ? 1900 : cc_ma;
 			}
+			if (usb_hot) {
+				in_ma = in_ma > 500 ? 500 : in_ma;
+				cc_ma = cc_ma == 0 || cc_ma > 500 ? 500 : cc_ma;
+			}
 		}
 		{
 			static unsigned last_cap = ~0U;
-			static int last_chg_hot = -1;
+			static int last_chg_hot = -1, last_usb_hot = -1;
 
-			if (cap != last_cap || chg_hot != last_chg_hot) {
-				m2m_klog('I', "DEV", "bms: temperature protection: battery %d.%d C, charger %d.%d C -> %s%s",
+			if (cap != last_cap || chg_hot != last_chg_hot || usb_hot != last_usb_hot) {
+				m2m_klog('I', "DEV", "bms: temperature protection: battery %d.%d C, charger %d.%d C -> %s%s%s",
 				    t / 10, t < 0 ? -(t % 10) : t % 10, c / 10, c < 0 ? -(c % 10) : c % 10,
 				    cap == 100 ? "charging stopped" : cap ? "charge current lowered" : "no battery limit",
-				    chg_hot ? ", charger hot: input 1000 mA" : "");
+				    chg_hot ? ", charger hot: input 1000 mA" : "",
+				    usb_hot ? ", USB port hot: input/charge 500 mA" : "");
 				last_cap = cap;
 				last_chg_hot = chg_hot;
+				last_usb_hot = usb_hot;
 			}
 		}
 	}
 	/* Thermal rules may lower the boot limits, never lift them during
 	 * a fault or while a connector or battery temperature is unavailable. */
-	bool waiting = hv_on && hv_state == HV_IDLE && !host && (type == 0 || type == 2 || type == 3);
+	bool waiting = hv_on && hv_state == HV_IDLE && fast_ok && !host && (type == 0 || type == 2 || type == 3);
 	/* The gauge is sampled before a voltage change. Retain the transition
 	 * limit for this poll until a fresh VBYP agrees with the MUIC ADC. */
 	if (bms_z3s && started_fast != (hv_state == HV_ACTIVE)) waiting = true;
 	/* A charger without a 9 V offer may still advertise 3 A at 5 V.
 	 * Check both voltage sources on every such poll, including after
 	 * falling back. The previous contract may no longer be valid. */
-	if (bms_z3s && fast_ok && !waiting && hv_state != HV_ACTIVE && hv_state != HV_FAULT &&
+	if (bms_z3s && charge_ok && in_ma && !waiting && hv_state != HV_ACTIVE && hv_state != HV_FAULT &&
 	    (!rw_measured_5v(gauge_mv) || vbus_adc() != 2)) {
 		hv_state = HV_FAULT;
 	}
-	bool lower_only = bms_z3s && (!fast_ok || waiting || hv_state == HV_FAULT || !in_ma);
+	bool lower_only = bms_z3s && (!charge_ok || waiting || hv_state == HV_FAULT || !in_ma);
 	/* A low-current 5 V contract also overrides the cable type. Do not
 	 * let a previous capability override a computer port limit. */
 	if (bms_z3s && hv_state != HV_ACTIVE && pd5_ma >= 25 && in_ma > pd5_ma) {
 		in_ma = pd5_ma;
+	}
+	if (thermal_5v_ok && in_ma && cc_ma > in_ma) {
+		cc_ma = in_ma;                /* respect a lower advertised 5 V source limit */
 	}
 	if (!charger_write_limits(in_ma, cc_ma, lower_only) && bms_z3s && hv_state == HV_ACTIVE) {
 		hv_back_to_5v("current limits not confirmed");
